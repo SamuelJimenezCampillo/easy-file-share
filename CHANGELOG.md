@@ -4,8 +4,8 @@
 
 - **Ayuda del bot**: la línea de `/password` recomendaba `/contraseña`, pero Telegram corta los
   comandos en la «ñ»: el enlace azul enviaba `/contrase` y el bot respondía «No conozco ese comando».
-  La ayuda ahora indica `/clave` (todo ASCII) y el bot acepta `/contrase` por si queda algún mensaje
-  antiguo con ese enlace.
+  La ayuda ahora indica `/contrasena` (todo ASCII, el enlace sale entero) y el bot acepta también
+  `/contrase`, `/clave` y `/contrasena`.
 
 ## 1.1.0 (2026-12-23)
 

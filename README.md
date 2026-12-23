@@ -24,7 +24,8 @@ descarga termina, así sabes cuándo apagarlo.
   `/credenciales` por Telegram o en `data/creds.json`.
 - **Control por Telegram**: bot propio que responde a `/credenciales` (verlas), `/cambiar`
   (botones: nombre de usuario, contraseña, ambos aleatorios, cerrar) y, para ponerlas a mano,
-  `/usuario <nombre>` y `/password <contraseña>`. Al cambiarlas se cierran las sesiones abiertas.
+  `/usuario <nombre>` y `/password <contraseña>` (también `/clave` y `/contrasena`). Al cambiarlas
+  se cierran las sesiones abiertas.
 - **Login**: página propia (`/login`), sesión por cookie HttpOnly (Secure si hay HTTPS, 30 días,
   sobrevive reinicios) y enlace para salir. La API acepta también Basic Auth para scripts.
 - **Seguro por defecto**: todo protegido salvo `/healthz` y `/login`, límite de intentos por
@@ -121,7 +122,7 @@ docker compose stop
 | `MAX_CONNS_IP` | `16` | Cupo de conexiones simultáneas por IP; espera de cabeceras de 30 s (slowloris) |
 | `TRUST_PROXY` | `0` | `1` si hay proxy delante: se cree `X-Forwarded-For`/`X-Forwarded-Proto` |
 | `WEB_BASIC_AUTH` | `1` | `0` desactiva `Authorization: Basic` (la web con formulario y cookie sigue) |
-| `TG_TOKEN` | — | Único bot de Telegram: avisos de subida/descarga y comandos de credenciales. El chat queda registrado con el primer mensaje privado que reciba |
+| `TG_TOKEN` | — | Único bot de Telegram: avisos de subida/descarga y comandos de credenciales. El chat queda registrado cuando recibe `/start` en privado |
 | `PUBLIC_URL` | — | Dirección que se muestra junto a las credenciales en Telegram |
 | `PORT` / `TMP_DIR` / `DATA_DIR` | `8080` / `UPLOAD_PATH/.entrada-tmp` / `/data` | Solo si se ejecuta fuera de Docker; el compose ya los fija |
 
@@ -131,8 +132,8 @@ cualquiera podría falsear su IP con `X-Forwarded-For`.
 ## Control por Telegram
 
 Un solo bot con `TG_TOKEN` hace avisos y comandos. El primer chat personal (`private`) que le
-escriba (con `/start` o cualquier mensaje) queda registrado en `data/config.json` y pasa a ser el
-destino de los avisos y el único chat autorizado; en grupos no contesta y lo reenviado se ignora.
+mande `/start` queda registrado en `data/config.json` y pasa a ser el destino de los avisos y el
+único chat autorizado; un mensaje suelto no lo reclama, en grupos no contesta y lo reenviado se ignora.
 Al cambiar credenciales se cierran las sesiones y se invalidan las subidas reanudables anteriores
 (van atadas a la credencial).
 
@@ -146,7 +147,7 @@ Al cambiar credenciales se cierran las sesiones y se invalidan las subidas reanu
 
 Telegram entrega los mensajes de un bot a una sola instancia: no reutilices este `TG_TOKEN` en
 otra aplicación que haga `getUpdates` (si lo haces, en el log aparece `409` y el bot deja de
-recibir mensajes). Hasta que el bot no recibe el primer mensaje privado no sabe a qué chat enviar
+mandar `/start`). Hasta que el bot no recibe el primer `/start` no sabe a qué chat enviar
 los avisos; en ese momento lo registra y lo muestra en el log.
 
 ## Qué pasa por dentro
