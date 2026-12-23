@@ -115,9 +115,7 @@ docker compose stop
 | `MAX_CONNS_IP` | `16` | Cupo de conexiones simultáneas por IP; espera de cabeceras de 30 s (slowloris) |
 | `TRUST_PROXY` | `0` | `1` si hay proxy delante: se cree `X-Forwarded-For`/`X-Forwarded-Proto` |
 | `WEB_BASIC_AUTH` | `1` | `0` desactiva `Authorization: Basic` (la web con formulario y cookie sigue) |
-| `TG_TOKEN` / `TG_CHAT` | — | Bot y chat(s) que reciben los avisos de subida/descarga (varios ids por comas) |
-| `BOT_TOKEN` | — | Bot propio para consultar/cambiar credenciales (debe ser distinto del de avisos) |
-| `BOT_CHATS` | `TG_CHAT` | Chats autorizados para los comandos del bot |
+| `TG_TOKEN` | — | Único bot de Telegram: avisos de subida/descarga y comandos de credenciales. El chat queda registrado con el primer mensaje privado que reciba |
 | `PUBLIC_URL` | — | Dirección que se muestra junto a las credenciales en Telegram |
 | `PORT` / `TMP_DIR` / `DATA_DIR` | `8080` / `UPLOAD_PATH/.entrada-tmp` / `/data` | Solo si se ejecuta fuera de Docker; el compose ya los fija |
 
@@ -126,9 +124,11 @@ cualquiera podría falsear su IP con `X-Forwarded-For`.
 
 ## Control por Telegram
 
-Solo responde en chat personal (`private`) y solo a los `chat_id` de `BOT_CHATS`/`TG_CHAT`; en
-grupos no contesta y lo reenviado se ignora. Al cambiar credenciales se cierran las sesiones y se
-invalidan las subidas reanudables anteriores (van atadas a la credencial).
+Un solo bot con `TG_TOKEN` hace avisos y comandos. El primer chat personal (`private`) que le
+escriba (con `/start` o cualquier mensaje) queda registrado en `data/config.json` y pasa a ser el
+destino de los avisos y el único chat autorizado; en grupos no contesta y lo reenviado se ignora.
+Al cambiar credenciales se cierran las sesiones y se invalidan las subidas reanudables anteriores
+(van atadas a la credencial).
 
 | Comando | Qué hace |
 |---|---|
@@ -138,8 +138,10 @@ invalidan las subidas reanudables anteriores (van atadas a la credencial).
 | `/password <contraseña>` | Pone la contraseña a mano (8-64, sin espacios) |
 | `/parciales` | Decide si al parar el contenedor se borran o conservan las subidas a medias |
 
-El bot necesita token propio (`BOT_TOKEN`): Telegram entrega los mensajes a una sola instancia,
-así que no puede ser el mismo bot que usa otra aplicación.
+Telegram entrega los mensajes de un bot a una sola instancia: no reutilices este `TG_TOKEN` en
+otra aplicación que haga `getUpdates` (si lo haces, en el log aparece `409` y el bot deja de
+recibir mensajes). Hasta que el bot no recibe el primer mensaje privado no sabe a qué chat enviar
+los avisos; en ese momento lo registra y lo muestra en el log.
 
 ## Qué pasa por dentro
 
@@ -217,8 +219,9 @@ cruce sistemas de ficheros.
 ## Solución de problemas
 
 - **No sé la contraseña**: pídela por Telegram con `/credenciales` (o mira `data/creds.json`).
-- **No llegan los avisos**: revisa `TG_TOKEN`/`TG_CHAT`; el bot de avisos y el de control deben
-  ser distintos. Errores internos también se notifican una vez cada 5 minutos.
+- **No llegan los avisos**: revisa `TG_TOKEN`; hasta que el bot no recibe un mensaje privado no
+  conoce el chat (queda en `data/config.json` con la clave `tg_chat`). Si en el log aparece `409`,
+  el mismo bot lo está leyendo otra aplicación. Errores internos se notifican una vez cada 5 min.
 - **`507` al empezar**: `MIN_FREE_GB` está reservando espacio (o el disco está lleno). Bájalo o
   libera espacio.
 - **Se queda en `503`**: se alcanzó `MAX_CONNS`/`MAX_CONNS_IP` o el contenedor está parándose.

@@ -39,7 +39,6 @@ CHUNK_MAX = int(os.environ.get("CHUNK_MAX_MB", "32")) * 1024 ** 2
 PARTIAL_TTL_H = float(os.environ.get("PARTIAL_TTL_H", "24"))
 WIPE_ON_STOP = os.environ.get("WIPE_PARTIALS_ON_STOP", "1").strip().lower() not in ("0", "false", "no")
 TG_TOKEN = os.environ.get("TG_TOKEN", "")
-TG_CHAT = os.environ.get("TG_CHAT", "")
 HERE = os.path.dirname(os.path.abspath(__file__))
 PAGES = {
     "/": "home.html",
@@ -91,12 +90,6 @@ SESSION_TTL = 30 * 86400
 CREDS = {"user": "", "password": ""}
 CREDS_FILE = os.path.join(DATA, "creds.json")
 TG_OFFSET_FILE = os.path.join(DATA, "tg_offset.txt")
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
-BOT_CHATS = {
-    c.strip()
-    for c in os.environ.get("BOT_CHATS", os.environ.get("TG_CHAT", "")).split(",")
-    if c.strip()
-}
 TG_API = os.environ.get("TG_API_BASE", "https://api.telegram.org")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "")
 USER_RE = re.compile(r"^[A-Za-z0-9._-]{3,32}$")
@@ -332,7 +325,7 @@ def append_jsonl(path, rec, lock):
 def scr(msg):
     """Quita tokens de cualquier texto antes de escribirlo en logs."""
     msg = str(msg)
-    for tok in (BOT_TOKEN, TG_TOKEN):
+    for tok in (TG_TOKEN,):
         if tok:
             msg = msg.replace(tok, "***")
     return msg
@@ -403,12 +396,13 @@ def unique_path(name):
 
 
 def notify(text):
-    if not TG_TOKEN or not TG_CHAT:
+    chat = tg_chat()
+    if not TG_TOKEN or not chat:
         return
 
     def _send():
         try:
-            data = urllib.parse.urlencode({"chat_id": TG_CHAT, "text": text}).encode()
+            data = urllib.parse.urlencode({"chat_id": chat, "text": text}).encode()
             req = urllib.request.Request(
                 f"{TG_API.rstrip('/')}/bot{TG_TOKEN}/sendMessage", data=data
             )
@@ -630,7 +624,7 @@ def change_creds(user=None, password=None):
 
 
 def tg_call(method, params=None, timeout=40):
-    url = f"{TG_API}/bot{BOT_TOKEN}/{method}"
+    url = f"{TG_API}/bot{TG_TOKEN}/{method}"
     data = urllib.parse.urlencode(
         {k: (json.dumps(v) if isinstance(v, (dict, list)) else v) for k, v in (params or {}).items()}
     ).encode()
@@ -695,6 +689,27 @@ def _cfg_write(k, v):
         d = _cfg_read()
         d[k] = v
         _write_json_600(CONFIG_PATH, d)
+
+
+def tg_chat():
+    """Chat de Telegram registrado: destino de los avisos y único autorizado para los comandos."""
+    v = _cfg_read().get("tg_chat")
+    return str(v) if v not in (None, "") else ""
+
+
+def claim_chat(chat_obj, from_id):
+    """Registra el primer chat privado que escribe al bot. Devuelve True si lo ha registrado."""
+    if tg_chat():
+        return False
+    chat_obj = chat_obj or {}
+    if chat_obj.get("type") != "private":
+        return False
+    cid = str(chat_obj.get("id", ""))
+    if not cid or (from_id is not None and str(from_id) != cid):
+        return False
+    _cfg_write("tg_chat", cid)
+    log(f"telegram: chat registrado ({cid}); será el destino de los avisos y el único autorizado")
+    return True
 
 
 def wipe_setting():
@@ -803,7 +818,7 @@ def bot_chat_ok(chat_obj, from_id=None):
     if chat_obj.get("type") != "private":
         return False
     cid = str(chat_obj.get("id", ""))
-    if not cid or cid not in BOT_CHATS:
+    if not cid or cid != tg_chat():
         return False
     if from_id is not None and str(from_id) != cid:
         return False
@@ -813,16 +828,21 @@ def bot_chat_ok(chat_obj, from_id=None):
 def bot_handle_message(msg):
     chat_obj = msg.get("chat", {}) or {}
     chat = str(chat_obj.get("id", ""))
-    if not bot_chat_ok(chat_obj, (msg.get("from") or {}).get("id")):
-        if chat_obj.get("type") and chat_obj.get("type") != "private":
-            log(f"bot: ignorado mensaje de chat {chat_obj.get('type')} (solo chat personal)")
-        return
     # nada de mensajes reenviados: solo lo que escribe Samuel en su chat
     if msg.get("forward_origin") or msg.get("forward_from") or msg.get("forward_date"):
         return
     text = (msg.get("text") or "").strip()
     if not text:
         return
+    first = not tg_chat() and claim_chat(chat_obj, (msg.get("from") or {}).get("id"))
+    if not bot_chat_ok(chat_obj, (msg.get("from") or {}).get("id")):
+        if chat_obj.get("type") and chat_obj.get("type") != "private":
+            log(f"bot: ignorado mensaje de chat {chat_obj.get('type')} (solo chat personal)")
+        return
+    if first:
+        tg_send(chat, "Chat registrado: aquí llegarán los avisos y solo este chat puede usar los comandos.")
+        if not text.startswith("/"):
+            return
     if not text.startswith("/"):
         mode, ts, mid = BOT_PENDING.get(chat, (None, 0, None))
         if not mode:
@@ -970,7 +990,7 @@ def bot_loop():
             if not r.get("ok"):
                 log(f"getUpdates fallo: {r.get('description')}")
                 if r.get("error_code") == 409:
-                    log("409: otro proceso está leyendo este bot; usa un bot dedicado (BOT_TOKEN)")
+                    log("409: otro proceso está leyendo este bot (¿TG_TOKEN repetido en otra app?)")
                 time.sleep(3)
                 continue
             for u in r.get("result", []):
@@ -1939,10 +1959,10 @@ def main():
         f"escuchando en :{PORT} subidas={DEST} compartir={SHARE} "
         f"libre={human(free_bytes())} min_free={human(MIN_FREE)}"
     )
-    if BOT_TOKEN and BOT_CHATS:
+    if TG_TOKEN:
         threading.Thread(target=bot_loop, daemon=True).start()
-    elif BOT_TOKEN and not BOT_CHATS:
-        log("BOT_TOKEN sin BOT_CHATS: no se activa el bot")
+        if not tg_chat():
+            log("bot de Telegram activo: esperando el primer mensaje privado para registrar el chat")
     fix_data_perms()
     migrate_legacy_metas()
     cleanup_orphans()
