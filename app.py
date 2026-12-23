@@ -802,7 +802,7 @@ def bot_help():
         "/credenciales — ver el nombre de usuario y la contraseña\n"
         "/cambiar — abrir el menú para cambiar el nombre de usuario y/o la contraseña\n"
         "/usuario — cambiar el nombre de usuario (te pido el nuevo después; 3-32: letras, números, . _ -)\n"
-        "/password — cambiar la contraseña (te pido la nueva después; 8-64, sin espacios; también /contrasena)\n"
+        "/password — cambiar la contraseña (te pido la nueva después; 8-64, sin espacios)\n"
         "/parciales — qué hacer con las subidas a medias al parar el contenedor (borrarlas o conservarlas)\n\n"
         "Al cambiar las credenciales se cierran las sesiones abiertas.\n"
         "Puedes cerrar el menú de botones con ✖️ Cerrar."

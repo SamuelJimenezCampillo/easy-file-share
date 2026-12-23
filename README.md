@@ -24,8 +24,8 @@ descarga termina, así sabes cuándo apagarlo.
   `/credenciales` por Telegram o en `data/creds.json`.
 - **Control por Telegram**: bot propio que responde a `/credenciales` (verlas), `/cambiar`
   (botones: nombre de usuario, contraseña, ambos aleatorios, cerrar) y, para ponerlas a mano,
-  `/usuario <nombre>` y `/password <contraseña>` (también `/clave` y `/contrasena`). Al cambiarlas
-  se cierran las sesiones abiertas.
+  `/usuario <nombre>` y `/password <contraseña>` (también valen `/clave` y `/contrasena`). Al
+  cambiarlas se cierran las sesiones abiertas.
 - **Login**: página propia (`/login`), sesión por cookie HttpOnly (Secure si hay HTTPS, 30 días,
   sobrevive reinicios) y enlace para salir. La API acepta también Basic Auth para scripts.
 - **Seguro por defecto**: todo protegido salvo `/healthz` y `/login`, límite de intentos por
