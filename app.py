@@ -269,9 +269,13 @@ def tg_send(chat, text, keyboard=None, message_id=None, parse_mode=None):
 
 
 def creds_text():
-    txt = f"Nombre de usuario: {CREDS['user']}\nContraseña: {CREDS['password']}"
+    txt = (
+        f"Nombre de usuario: <code>{html.escape(CREDS['user'])}</code>\n"
+        f"Contraseña: <code>{html.escape(CREDS['password'])}</code>"
+    )
     if PUBLIC_URL:
         txt += f"\n{PUBLIC_URL}"
+    txt += "\n\nToca el nombre de usuario o la contraseña para copiarlos."
     return txt
 
 
@@ -346,23 +350,23 @@ def bot_handle_message(msg):
     if cmd in ("/start", "/ayuda", "/help"):
         tg_send(chat, bot_help())
     elif cmd in ("/credenciales", "/ver"):
-        tg_send(chat, "Credenciales actuales\n" + creds_text())
+        tg_send(chat, "Credenciales actuales\n" + creds_text(), parse_mode="HTML")
     elif cmd == "/cambiar":
-        tg_send(chat, "Elige qué cambiar:\n\n" + creds_text(), bot_keyboard())
+        tg_send(chat, "Elige qué cambiar:\n\n" + creds_text(), bot_keyboard(), parse_mode="HTML")
     elif cmd == "/usuario":
         err = user_error(arg)
         if err:
             bot_error(chat, "No se ha cambiado el nombre de usuario", err)
             return
         change_creds(user=arg)
-        tg_send(chat, "Nombre de usuario cambiado\n" + creds_text())
+        tg_send(chat, "Nombre de usuario cambiado\n" + creds_text(), parse_mode="HTML")
     elif cmd in ("/password", "/pass", "/clave", "/contraseña", "/contrasena"):
         err = pass_error(arg)
         if err:
             bot_error(chat, "No se ha cambiado la contraseña", err)
             return
         change_creds(password=arg)
-        tg_send(chat, "Contraseña cambiada\n" + creds_text())
+        tg_send(chat, "Contraseña cambiada\n" + creds_text(), parse_mode="HTML")
     else:
         bot_error(chat, "No conozco ese comando", "Escribe /ayuda para ver los comandos disponibles.")
 
@@ -393,7 +397,7 @@ def bot_handle_callback(cb):
         change_creds(user=gen_user(), password=gen_pass())
     else:
         return
-    tg_send(chat, "Credenciales actualizadas\n" + creds_text(), bot_keyboard(), message_id=mid)
+    tg_send(chat, "Credenciales actualizadas\n" + creds_text(), bot_keyboard(), message_id=mid, parse_mode="HTML")
 
 
 def bot_handle_update(upd):
