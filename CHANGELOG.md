@@ -1,6 +1,6 @@
 # Cambios
 
-## 1.1.0 (en desarrollo)
+## 1.1.0 (2026-12-23)
 
 - **Cola de subidas en el navegador, de 3 en 3**: los ficheros en cola no llaman al servidor hasta
   que les toca; «En cola (4.º)», pausar libera el hueco, reanudar entra delante, y botones
