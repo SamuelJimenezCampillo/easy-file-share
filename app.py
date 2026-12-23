@@ -717,16 +717,19 @@ def tg_chat():
 
 def claim_chat(chat_obj, from_id, who=""):
     """Registra el primer chat privado que escribe /start al bot. Devuelve True si lo ha registrado."""
-    if tg_chat():
-        return False
     chat_obj = chat_obj or {}
     if chat_obj.get("type") != "private":
         return False
     cid = str(chat_obj.get("id", ""))
     if not cid or (from_id is not None and str(from_id) != cid):
         return False
-    if not _cfg_write("tg_chat", cid):
-        return False
+    # Comprobar y escribir con el mismo lock: dos /start a la vez no pueden reclamar ambos.
+    with SESSION_IO_LOCK:
+        d, ok = _cfg_load()
+        if not ok or str(d.get("tg_chat") or "").strip():
+            return False
+        d["tg_chat"] = cid
+        _write_json_600(CONFIG_PATH, d)
     log(f"telegram: chat registrado ({cid}{', ' + who if who else ''}); será el destino de los avisos y el único autorizado")
     return True
 
@@ -1026,7 +1029,7 @@ def bot_loop():
                 timeout=45,
             )
             if not r.get("ok"):
-                log(f"getUpdates fallo: {r.get('description')}")
+                log(f"getUpdates fallo: {scr(r.get('description'))}")
                 if r.get("error_code") == 409:
                     log("409: otro proceso está leyendo este bot (¿TG_TOKEN repetido en otra app?)")
                 time.sleep(3)

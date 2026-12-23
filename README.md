@@ -225,6 +225,9 @@ cruce sistemas de ficheros.
 ## Solución de problemas
 
 - **No sé la contraseña**: pídela por Telegram con `/credenciales` (o mira `data/creds.json`).
+- **Quiero cambiar el chat registrado**: con el contenedor parado, borra la clave `tg_chat` de
+  `data/config.json` (o el fichero si solo tiene eso), arranca y manda `/start` al bot desde el chat
+  nuevo. Solo el primer chat privado que manda `/start` queda registrado.
 - **No llegan los avisos**: revisa `TG_TOKEN`; hasta que el bot no recibe un mensaje privado no
   conoce el chat (queda en `data/config.json` con la clave `tg_chat`). Si en el log aparece `409`,
   el mismo bot lo está leyendo otra aplicación. Errores internos se notifican una vez cada 5 min.
