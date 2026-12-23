@@ -38,6 +38,14 @@
   .item.err { border-color: #7a3340; }
   .item.err .meta { color: #ff8f9c; }
   .hint { margin-top: 18px; font-size: 12px; color: #7f8ca6; line-height: 1.5; }
+  .acts { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .btn {
+    background: #1b2540; border: 1px solid #2c3b5e; color: #c9d6ee; border-radius: 8px;
+    padding: 6px 12px; font-size: 13px; font-family: inherit; cursor: pointer;
+  }
+  .btn:hover { border-color: #5b8cff; color: #ffffff; }
+  .btn.danger { border-color: #5c2b34; color: #ff9aa6; }
+  .btn.danger:hover { border-color: #ff6b7d; background: rgba(255,107,125,.12); color: #ffd7dc; }
   a.out { position: fixed; top: 18px; right: 22px; color: #7f8ca6; text-decoration: none; font-size: 13px; }
   a.out:hover { color: #e8edf7; }
 </style>
@@ -59,7 +67,7 @@
   <ul id="files"></ul>
 
   <p class="hint">
-    Puedes subir películas o series de varios GB. Si se corta la conexión, vuelve a elegir el mismo
+    Puedes subir archivos de varios GB. Si se corta la conexión, vuelve a elegir el mismo
     archivo y continúa donde iba. Mantén esta pestaña abierta hasta que termine.
   </p>
 </main>
@@ -108,14 +116,21 @@ function addItem(file) {
   li.innerHTML = `
     <div class="row"><span class="name"></span><span class="pct">0 %</span></div>
     <div class="bar"><div></div></div>
-    <div class="meta"></div>`;
+    <div class="meta"></div>
+    <div class="acts">
+      <button class="btn" type="button" data-a="pause">Pausar</button>
+      <button class="btn danger" type="button" data-a="cancel">Cancelar</button>
+    </div>`;
   li.querySelector('.name').textContent = file.name;
   list.appendChild(li);
   const it = {
     file, li,
     pct: li.querySelector('.pct'), bar: li.querySelector('.bar > div'),
-    meta: li.querySelector('.meta')
+    meta: li.querySelector('.meta'), acts: li.querySelector('.acts'),
+    paused: false, cancelled: false, id: null, xhr: null, finalName: null
   };
+  it.acts.querySelector('[data-a="pause"]').addEventListener('click', ev => { ev.stopPropagation(); togglePause(it); });
+  it.acts.querySelector('[data-a="cancel"]').addEventListener('click', ev => { ev.stopPropagation(); cancelUpload(it); });
   upload(it).catch(err => fail(it, err));
   return it;
 }
@@ -128,13 +143,63 @@ function setProgress(it, done) {
 }
 
 function fail(it, err) {
+  if (it.cancelled) return;
   it.li.classList.add('err');
   it.meta.textContent = 'Error: ' + err.message + ' — vuelve a elegir el archivo para continuar';
 }
 
-function sendChunk(id, blob, offset, onProgress) {
+function togglePause(it) {
+  if (it.cancelled || it.finalName) return;
+  it.paused = !it.paused;
+  const b = it.acts.querySelector('[data-a="pause"]');
+  b.textContent = it.paused ? 'Reanudar' : 'Pausar';
+  if (it.paused) it.meta.textContent = 'Pausada — pulsa Reanudar para seguir';
+}
+
+async function cancelUpload(it) {
+  if (it.cancelled || it.finalName) return;
+  if (!confirm('¿Cancelar la subida de "' + it.file.name + '"?\nSe borrará del NAS lo que ya se había enviado.')) return;
+  it.cancelled = true;
+  it.paused = false;
+  try { if (it.xhr) it.xhr.abort(); } catch (e) {}
+  it.li.classList.add('done', 'err');
+  it.pct.textContent = '—';
+  it.bar.style.width = '0%';
+  it.acts.remove();
+  if (it.id) {
+    it.meta.textContent = 'Cancelando y borrando lo enviado…';
+    try {
+      await api('/api/upload/' + it.id, { method: 'DELETE' });
+      it.meta.textContent = 'Subida cancelada: se ha borrado del NAS lo enviado';
+    } catch (e) {
+      it.meta.textContent = 'Cancelada, pero no se pudo borrar lo enviado: ' + e.message;
+    }
+  } else {
+    it.meta.textContent = 'Subida cancelada antes de empezar';
+  }
+}
+
+async function deleteDone(it) {
+  if (!it.finalName) return;
+  if (!confirm('¿Borrar "' + it.finalName + '" del NAS?\nNo se puede recuperar.')) return;
+  it.meta.textContent = 'Borrando…';
+  try {
+    await api('/api/file?name=' + encodeURIComponent(it.finalName), { method: 'DELETE' });
+    it.li.classList.add('err');
+    it.pct.textContent = '—';
+    it.bar.style.width = '0%';
+    it.meta.textContent = 'Borrada del NAS: ' + it.finalName;
+    it.acts.innerHTML = '';
+    it.finalName = null;
+  } catch (e) {
+    it.meta.textContent = 'No se pudo borrar: ' + e.message;
+  }
+}
+
+function sendChunk(it, id, blob, offset, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    it.xhr = xhr;
     xhr.open('PATCH', '/api/upload/' + id);
     xhr.setRequestHeader('X-Upload-Offset', String(offset));
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
@@ -165,16 +230,24 @@ async function upload(it) {
   });
   let offset = init.offset;
   const id = init.id;
+  it.id = id;
+  if (it.cancelled) {
+    try { await api('/api/upload/' + id, { method: 'DELETE' }); } catch (e) {}
+    it.meta.textContent = 'Subida cancelada antes de empezar';
+    return;
+  }
   if (offset > 0) it.meta.textContent = 'Reanudando desde ' + fmt(offset) + '…';
   let speed = 0, lastT = performance.now(), lastBytes = offset;
 
   while (offset < file.size) {
+    while (it.paused && !it.cancelled) await sleep(250);
+    if (it.cancelled) return;
     const end = Math.min(offset + CHUNK, file.size);
     const blob = file.slice(offset, end);
     let res = null, attempt = 0;
     while (!res) {
       try {
-        res = await sendChunk(id, blob, offset, loaded => {
+        res = await sendChunk(it, id, blob, offset, loaded => {
           const now = performance.now();
           const dt = (now - lastT) / 1000;
           if (dt > 0.4) {
@@ -182,10 +255,13 @@ async function upload(it) {
             lastT = now; lastBytes = offset + loaded;
           }
           setProgress(it, offset + loaded);
-          it.meta.textContent = fmt(offset + loaded) + ' / ' + fmt(file.size) +
-            (speed > 0 ? ' · ' + fmt(speed) + '/s · faltan ' + fmtTime((file.size - offset - loaded) / speed) : '');
+          if (!it.paused && !it.cancelled) {
+            it.meta.textContent = fmt(offset + loaded) + ' / ' + fmt(file.size) +
+              (speed > 0 ? ' · ' + fmt(speed) + '/s · faltan ' + fmtTime((file.size - offset - loaded) / speed) : '');
+          }
         });
       } catch (e) {
+        if (it.cancelled) return;
         attempt++;
         if (attempt > 8) throw e;
         it.meta.textContent = e.message + ' — reintentando (' + attempt + ')…';
@@ -195,6 +271,10 @@ async function upload(it) {
     offset = res.offset;
     setProgress(it, offset);
     if (res.done) {
+      it.finalName = res.filename;
+      it.acts.className = 'acts wide';
+      it.acts.innerHTML = '<button class="btn danger" type="button" data-a="del">Borrar subida</button>';
+      it.acts.querySelector('[data-a="del"]').addEventListener('click', ev => { ev.stopPropagation(); deleteDone(it); });
       it.li.classList.add('done');
       it.pct.textContent = '100 %';
       it.bar.style.width = '100%';

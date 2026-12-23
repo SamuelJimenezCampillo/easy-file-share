@@ -848,6 +848,57 @@ class Handler(BaseHTTPRequestHandler):
         log(f"init {uid[:8]} name={name!r} size={size} ip={self.client_ip()}")
         self.send_json(200, {"ok": True, "id": uid, "offset": 0, "name": name})
 
+    # ---------- DELETE ----------
+    def do_DELETE(self):
+        if not self.require_auth():
+            return
+        u = urllib.parse.urlparse(self.path)
+        path = u.path
+        qs = urllib.parse.parse_qs(u.query)
+        m = re.fullmatch(r"/api/upload/([0-9a-f]{24})", path)
+        if m:
+            uid = m.group(1)
+            meta_path = os.path.join(META, uid + ".json")
+            if not os.path.exists(meta_path):
+                self.send_json(404, {"ok": False, "error": "subida inexistente"})
+                return
+            with upload_lock(uid):
+                for f in (os.path.join(TMP, uid + ".part"), meta_path):
+                    try:
+                        os.remove(f)
+                    except FileNotFoundError:
+                        pass
+                with LOCK:
+                    LOCKS.pop(uid, None)
+            log(f"subida cancelada {uid[:8]}")
+            self.send_json(200, {"ok": True})
+            return
+        if path == "/api/file":
+            name = (qs.get("name") or [""])[0]
+            if (
+                not name
+                or name != os.path.basename(name)
+                or "/" in name
+                or "\\" in name
+                or name.startswith(".")
+            ):
+                self.send_json(400, {"ok": False, "error": "nombre de archivo inválido"})
+                return
+            fp = os.path.join(DEST, name)
+            if not os.path.isfile(fp):
+                self.send_json(404, {"ok": False, "error": "ese archivo no existe en el NAS"})
+                return
+            try:
+                os.remove(fp)
+            except OSError as e:
+                log(f"no se pudo borrar {name}: {e}")
+                self.send_json(500, {"ok": False, "error": "no se pudo borrar el archivo"})
+                return
+            log(f"archivo borrado {name}")
+            self.send_json(200, {"ok": True})
+            return
+        self.send_json(404, {"ok": False, "error": "no existe"})
+
     # ---------- PATCH ----------
     def do_PATCH(self):
         if not self.require_auth():
@@ -958,27 +1009,6 @@ class Handler(BaseHTTPRequestHandler):
                     "filename": os.path.basename(dest),
                 },
             )
-
-    # ---------- DELETE ----------
-    def do_DELETE(self):
-        if not self.require_auth():
-            return
-        path = urllib.parse.urlparse(self.path).path
-        m = re.fullmatch(r"/api/upload/([0-9a-f]{24})", path)
-        if not m:
-            self.send_json(404, {"ok": False, "error": "no existe"})
-            return
-        uid = m.group(1)
-        with upload_lock(uid):
-            for p in (
-                os.path.join(TMP, uid + ".part"),
-                os.path.join(META, uid + ".json"),
-            ):
-                try:
-                    os.remove(p)
-                except OSError:
-                    pass
-        self.send_json(200, {"ok": True})
 
 
 def main():
