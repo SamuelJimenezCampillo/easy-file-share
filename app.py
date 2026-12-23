@@ -525,7 +525,9 @@ class Handler(BaseHTTPRequestHandler):
             AUTH_FAILS[ip] = fails
             if len(fails) >= 10:
                 return False, True
-        ok = hmac.compare_digest(u, CREDS["user"]) and hmac.compare_digest(p, CREDS["password"])
+        ok = hmac.compare_digest(u.encode("utf-8"), CREDS["user"].encode("utf-8")) and hmac.compare_digest(
+            p.encode("utf-8"), CREDS["password"].encode("utf-8")
+        )
         if not ok:
             with LOCK:
                 AUTH_FAILS.setdefault(ip, []).append(now)
