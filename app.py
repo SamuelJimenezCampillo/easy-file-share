@@ -12,6 +12,7 @@ import re
 import secrets
 import shutil
 import signal
+import socket
 import sys
 import traceback
 import threading
@@ -60,6 +61,8 @@ LOG_LOCK = threading.Lock()
 # bytes prometidos por subidas en curso: uid -> [bytes, ts de la última actividad]
 RESERVED = {}
 RESERVE_TTL = 1800  # una reserva sin actividad caduca a los 30 min
+# índice de reanudación: (sess, fingerprint, size) -> uid, para no recorrer meta/ en cada init
+RESUME_IDX = {}
 MAX_CONNS = int(os.environ.get("MAX_CONNS", "64"))
 CONN_SEM = threading.BoundedSemaphore(MAX_CONNS)
 RESERVED_NAMES = {
@@ -89,13 +92,18 @@ PUBLIC_URL = os.environ.get("PUBLIC_URL", "")
 USER_RE = re.compile(r"^[A-Za-z0-9._-]{3,32}$")
 
 
+SESSION_MAX = 30 * 86400  # caducidad absoluta: ni renovando dura más de 30 días
+
+
 def load_sessions():
     try:
         with open(SESSION_FILE) as f:
             d = json.load(f)
         now = time.time()
         for k, v in d.items():
-            if isinstance(v, (int, float)) and v > now:
+            if isinstance(v, (int, float)):
+                v = [v, now + SESSION_TTL]
+            if isinstance(v, list) and len(v) == 2 and v[0] > now and v[1] > now:
                 SESSIONS[k] = v
     except Exception:  # noqa: BLE001
         pass
@@ -122,7 +130,7 @@ def save_sessions():
     try:
         now = time.time()
         with LOCK:
-            for k in [k for k, v in SESSIONS.items() if v < now]:
+            for k in [k for k, v in SESSIONS.items() if v[0] < now or v[1] < now]:
                 SESSIONS.pop(k, None)
             snap = dict(SESSIONS)
         with SESSION_IO_LOCK:
@@ -141,10 +149,57 @@ def notify_error_allowed():
         return True
 
 
-def release_upload(uid):
-    """Suelta el espacio reservado por una subida (fin, cancelación o caducidad)."""
+# sockets de clientes abiertos: al apagar se cortan para desbloquear lecturas a medias
+CONNS = set()
+CONNS_LOCK = threading.Lock()
+
+
+def shutdown_conns():
+    with CONNS_LOCK:
+        socks = list(CONNS)
+    for s in socks:
+        try:
+            s.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+
+def forget_upload(uid):
+    """Suelta la reserva y saca la subida del índice de reanudación."""
     with LOCK:
         RESERVED.pop(uid, None)
+        idx_drop_locked(uid)
+
+
+def idx_drop_locked(uid):
+    """Quita del índice las entradas que apuntan a uid (llamar con LOCK tomado)."""
+    for k in [k for k, v in RESUME_IDX.items() if v == uid]:
+        RESUME_IDX.pop(k, None)
+
+
+def idx_add_locked(sess, fp, size, uid):
+    RESUME_IDX[(sess, fp, size)] = uid
+
+
+def idx_rebuild():
+    """Reedifica el índice de reanudación desde meta/ (solo al arrancar)."""
+    try:
+        names = [f for f in os.listdir(META) if f.endswith(".json")]
+    except OSError:
+        return
+    with LOCK:
+        RESUME_IDX.clear()
+        for fn in names:
+            try:
+                with open(os.path.join(META, fn)) as f:
+                    m = json.load(f)
+                RESUME_IDX[(m.get("sess"), m.get("fingerprint"), m.get("size"))] = fn[:-5]
+            except Exception:  # noqa: BLE001
+                continue
+
+
+def release_upload(uid):
+    forget_upload(uid)
 
 
 def reserved_bytes():
@@ -196,15 +251,18 @@ def human(n):
 
 
 @contextlib.contextmanager
-def upload_lock(uid):
-    """Lock por subida con recuento de usuarios: no se reutiliza uno viejo en espera."""
+def upload_lock(uid, timeout=None):
+    """Lock por subida con recuento de usuarios: no se reutiliza uno viejo en espera.
+    Con timeout, devuelve en el `yield` si se consiguió (útil al apagar)."""
     with LOCK:
         ent = LOCKS.setdefault(uid, [threading.Lock(), 0])
         ent[1] += 1
+    acquired = ent[0].acquire() if timeout is None else ent[0].acquire(timeout=timeout)
     try:
-        with ent[0]:
-            yield
+        yield acquired
     finally:
+        if acquired:
+            ent[0].release()
         with LOCK:
             ent[1] -= 1
             if ent[1] <= 0 and LOCKS.get(uid) is ent:
@@ -304,8 +362,7 @@ def cleanup_partials():
                         os.remove(f)
                     except OSError:
                         pass
-                with LOCK:
-                    RESERVED.pop(uid, None)
+                forget_upload(uid)
             removed += 1
             log(f"parcial caducado ({PARTIAL_TTL_H:.0f}h) borrado {uid[:8]}")
     if removed:
@@ -321,7 +378,11 @@ def wipe_partials():
             if fn.endswith(".part"):
                 uid = fn[:-5]
                 try:
-                    with upload_lock(uid):
+                    with upload_lock(uid, timeout=3) as got:
+                        if not got:
+                            # hay un hilo escribiendo ese parcial: mejor no tocarlo
+                            log(f"apagado: no se pudo borrar {uid[:8]} (subida activa)")
+                            continue
                         os.remove(os.path.join(TMP, fn))
                     n += 1
                 except OSError:
@@ -340,6 +401,7 @@ def wipe_partials():
     with LOCK:
         LOCKS.clear()
         RESERVED.clear()
+        RESUME_IDX.clear()
     return n
 
 
@@ -451,6 +513,7 @@ def change_creds(user=None, password=None):
     save_creds()
     with LOCK:
         SESSIONS.clear()
+        RESUME_IDX.clear()
     save_sessions()
     log(f"credenciales cambiadas: usuario={CREDS['user']} contraseña=(oculta) (sesiones cerradas)")
 
@@ -860,6 +923,13 @@ class Handler(BaseHTTPRequestHandler):
     def setup(self):
         self._body_read = False
         super().setup()
+        with CONNS_LOCK:
+            CONNS.add(self.connection)
+
+    def finish(self):
+        with CONNS_LOCK:
+            CONNS.discard(self.connection)
+        super().finish()
 
     def _close_if_body_pending(self):
         """Si respondemos sin haber leído el cuerpo, cerramos: si no, la siguiente
@@ -981,11 +1051,11 @@ class Handler(BaseHTTPRequestHandler):
             return None
         now = time.time()
         with LOCK:
-            exp = SESSIONS.get(token)
-            if not exp or exp < now:
+            ent = SESSIONS.get(token)
+            if not ent or ent[0] < now or ent[1] < now:
                 SESSIONS.pop(token, None)
                 return None
-            SESSIONS[token] = now + SESSION_TTL
+            SESSIONS[token] = [now + SESSION_TTL, ent[1]]
             return token
 
     def cred_check(self, u, p):
@@ -1075,8 +1145,9 @@ class Handler(BaseHTTPRequestHandler):
             self.redirect("/login?e=bad&next=" + urllib.parse.quote(nxt, safe=""))
             return
         token = secrets.token_urlsafe(32)
+        now = time.time()
         with LOCK:
-            SESSIONS[token] = time.time() + SESSION_TTL
+            SESSIONS[token] = [now + SESSION_TTL, now + SESSION_MAX]
         save_sessions()
         self.send_response(303)
         self.send_header("Location", nxt)
@@ -1349,33 +1420,25 @@ class Handler(BaseHTTPRequestHandler):
         cleanup_orphans()
         cleanup_partials()
         sess = self.owner_key()
-        # ¿reanudar una subida previa con la misma huella? (sin el lock global: es E/S)
+        # ¿reanudar una subida previa con la misma huella? índice en memoria: sin E/S
         resume = None
-        try:
-            fichas = [f for f in os.listdir(META) if f.endswith(".json")]
-        except OSError:
-            fichas = []
-        for fn in fichas:
-            try:
-                with open(os.path.join(META, fn)) as f:
-                    m = json.load(f)
-            except Exception:  # noqa: BLE001
-                continue
-            uid = fn[:-5]
-            part = os.path.join(TMP, uid + ".part")
-            if (
-                m.get("fingerprint") == fp
-                and m.get("size") == size
-                and (not m.get("sess") or m.get("sess") == sess)
-                and os.path.exists(part)
-            ):
+        with LOCK:
+            uid0 = RESUME_IDX.get((sess, fp, size))
+        if uid0:
+            mp = os.path.join(META, uid0 + ".json")
+            part = os.path.join(TMP, uid0 + ".part")
+            if os.path.exists(mp) and os.path.exists(part):
                 try:
                     off = os.path.getsize(part)
+                    if off <= size:
+                        try:
+                            with open(mp) as f:
+                                m = json.load(f)
+                        except Exception:  # noqa: BLE001
+                            m = {}
+                        resume = (uid0, off, m.get("name"))
                 except OSError:
-                    continue
-                if off <= size:
-                    resume = (uid, off, m.get("name"))
-                    break
+                    resume = None
         if resume:
             self.send_json(
                 200, {"ok": True, "id": resume[0], "offset": resume[1], "name": resume[2]}
@@ -1390,6 +1453,7 @@ class Handler(BaseHTTPRequestHandler):
                 os.makedirs(TMP, exist_ok=True)
                 os.makedirs(META, exist_ok=True)
                 RESERVED[uid] = [size, time.time()]
+                idx_add_locked(sess, fp, size, uid)
                 with open(os.path.join(META, uid + ".json"), "w") as f:
                     json.dump(
                         {
@@ -1435,8 +1499,7 @@ class Handler(BaseHTTPRequestHandler):
                         os.remove(f)
                     except FileNotFoundError:
                         pass
-                with LOCK:
-                    RESERVED.pop(uid, None)
+                forget_upload(uid)
             log(f"subida cancelada {uid[:8]}")
             self.send_json(200, {"ok": True})
             return
@@ -1450,8 +1513,7 @@ class Handler(BaseHTTPRequestHandler):
                 or "\\" in name
                 or name.startswith(".")
                 or any(ord(c) < 32 or ord(c) == 127 for c in name)
-                or name.split(".")[0].upper()
-                in ("CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "LPT1", "LPT2")
+                or name.split(".")[0].upper() in RESERVED_NAMES
             ):
                 self.send_json(400, {"ok": False, "error": "nombre de archivo inválido"})
                 return
@@ -1593,8 +1655,7 @@ class Handler(BaseHTTPRequestHandler):
                 os.remove(meta_path)
             except OSError:
                 pass
-            with LOCK:
-                RESERVED.pop(uid, None)
+            forget_upload(uid)
             rec = {
                 "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
                 "name": os.path.basename(dest),
@@ -1643,6 +1704,7 @@ def main():
         log("BOT_TOKEN sin BOT_CHATS: no se activa el bot")
     cleanup_orphans()
     cleanup_partials()
+    idx_rebuild()
     log(f"al parar el contenedor: {'borrar' if wipe_setting() else 'conservar'} subidas a medias")
 
     def _stop(signum, _frame):
@@ -1667,6 +1729,14 @@ def main():
         pendientes = ACTIVE[0]
     if pendientes:
         log(f"quedan {pendientes} petición(es) en curso: se cortan")
+        # corta los sockets para desbloquear lecturas atascadas y espera a que suelten locks
+        shutdown_conns()
+        limite = time.time() + 3
+        while time.time() < limite:
+            with ACTIVE_LOCK:
+                if ACTIVE[0] == 0:
+                    break
+            time.sleep(0.1)
     else:
         log("sin peticiones en curso")
     try:

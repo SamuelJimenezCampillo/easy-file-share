@@ -52,11 +52,13 @@ docker compose stop
 - Lo que suben cae en `UPLOAD_PATH`.
 - Logs: `data/uploads.jsonl` y `data/downloads.jsonl` (hora, nombre, tamaño, IP).
 
--Si hay un proxy inverso delante (nginx, caddy...), pon `TRUST_PROXY=1` en el entorno para que
+- Si hay un proxy inverso delante (nginx, caddy...), pon `TRUST_PROXY=1` en el entorno para que
   se use la IP real del cliente (`X-Forwarded-For`) y `X-Forwarded-Proto` decida si la cookie va
   con `Secure`. Sin proxy, déjalo en `0` y solo se cree la IP del socket.
 - `WEB_BASIC_AUTH=0` desactiva la autenticación básica HTTP (`Authorization: Basic`), que por
   defecto se acepta para scripts; la web con formulario y cookie sigue igual.
+- `MAX_CONNS=64` limita las conexiones atendidas a la vez; si se llena, las nuevas reciben un
+  `503` inmediato en vez de abrir más hilos.
 
 Al parar el contenedor, el proxy devuelve una página de "servicio desactivado" en vez de un error.
 Con `restart: unless-stopped`, un reinicio del servidor no lo vuelve a encender.
@@ -73,9 +75,13 @@ Con `restart: unless-stopped`, un reinicio del servidor no lo vuelve a encender.
 | `GET /api/files` | Lista de archivos compartidos |
 | `GET /api/download?f=<ruta>` | Descarga (200 o 206 por rango) |
 | `GET /healthz` | Salud, sin autenticación |
+| `HEAD` en cualquier ruta | Como `GET` pero sin cuerpo |
 
 Las sesiones se guardan en `data/sessions.json` (600) para que un reinicio del contenedor no
-cierre la sesión a quien ya entró. Las credenciales viven en `data/creds.json` (600).
+cierre la sesión a quien ya entró; caducan tras 30 días completos aunque se sigan usando. Las
+credenciales viven en `data/creds.json` (600) en claro a propósito: el bot las muestra con
+`/credenciales` y la autenticación básica necesita compararlas, así que ese fichero (y sus
+copias) debe tratarse como un secreto.
 
 El bot de control necesita un token propio (`BOT_TOKEN`): Telegram entrega los mensajes a una sola
 instancia, así que no puede ser el mismo bot que usa otra aplicación para leer comandos.
