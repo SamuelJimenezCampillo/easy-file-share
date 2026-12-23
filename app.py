@@ -278,6 +278,7 @@ def bot_keyboard():
             [{"text": "🎲 Nuevo nombre de usuario", "callback_data": "r:u"}],
             [{"text": "🎲 Nueva contraseña", "callback_data": "r:p"}],
             [{"text": "🎲 Nuevo nombre de usuario y contraseña", "callback_data": "r:b"}],
+            [{"text": "✖️ Cerrar", "callback_data": "c:x"}],
         ]
     }
 
@@ -290,7 +291,8 @@ def bot_help():
         "/nuevo — generará un nuevo nombre de usuario y contraseña\n"
         "/usuario <nombre> — cambiar el nombre de usuario (3-32 letras, números, . _ -)\n"
         "/password <contraseña> — cambiar la contraseña (8-64, sin espacios)\n\n"
-        "Al cambiar las credenciales se cierran las sesiones abiertas."
+        "Al cambiar las credenciales se cierran las sesiones abiertas.\n"
+        "Puedes cerrar el menú de botones con ✖️ Cerrar."
     )
 
 
@@ -339,6 +341,14 @@ def bot_handle_callback(cb):
     if chat not in BOT_CHATS:
         return
     data = cb.get("data", "")
+    if data == "c:x":
+        tg_send(
+            chat,
+            "Menú cerrado. Escribe /credenciales o /cambiar cuando quieras.",
+            {"inline_keyboard": []},
+            message_id=mid,
+        )
+        return
     if data == "r:u":
         change_creds(user=gen_user())
     elif data == "r:p":
