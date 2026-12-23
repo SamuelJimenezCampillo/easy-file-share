@@ -120,8 +120,8 @@ docker pull ghcr.io/samueljimenezcampillo/easy-file-share:latest
 versión tienes y si hay otra.
 
 Con **docker-controller-bot**, activa las actualizaciones automáticas de `easy-file-share`
-(«Actualizaciones → Auto» en el contenedor): comprueba el registro cada 4 h y, cuando `:latest`
-cambia, baja la imagen y recrea el contenedor con los mismos volúmenes. Las sesiones y las subidas
+(«Actualizaciones → Auto» en el contenedor): según su intervalo configurado comprueba el
+registro y, cuando `:latest` cambia, baja la imagen y recrea el contenedor con los mismos volúmenes.
 a medias sobreviven. A mano es `docker compose pull && docker compose up -d`.
 
 Para construirla desde el código en vez de bajarla, añade `build: .` al compose y usa
@@ -134,6 +134,7 @@ Para construirla desde el código en vez de bajarla, añade `build: .` al compos
 | `PUID` / `PGID` | `1000` | Usuario/grupo del host dueño de los ficheros (`id -u` / `id -g`) |
 | `UPLOAD_PATH` | — | Carpeta del host donde caen las subidas (montada en `/destino`) |
 | `SHARE_PATH` | — | Carpeta del host que se ofrece para descargar (montada en `/compartir`, solo lectura) |
+| `TAG` | `latest` | Etiqueta de la imagen de GHCR (`1.2.0` para fijar una versión) |
 | `MAX_FILE_GB` | `0` | Tamaño máximo de archivo; `0` = sin límite (`413` si se pasa) |
 | `CHUNK_MAX_MB` | `32` | Tamaño máximo de un trozo (`PATCH`); la web manda trozos de 8 MB |
 | `MIN_FREE_GB` | `100` | Espacio libre que se respeta siempre en el disco de subidas (`507` si no cabe) |
