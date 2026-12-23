@@ -9,36 +9,79 @@ descarga termina, así sabes cuándo apagarlo.
 
 ## Qué hace
 
-- **Subir**: arrastrar y soltar, trozos de 8 MB con reanudación exacta si se corta la conexión,
-  sin límite de tamaño (salvo la red de seguridad de espacio libre) y sin sobrescribir archivos.
-  Las subidas a medias caducan y se borran a las 24 h sin actividad (`PARTIAL_TTL_H`); los `.part`
-  huérfanos (sin ficha) se borran siempre, y al parar el contenedor se borran todas las pendientes
-  (`WIPE_PARTIALS_ON_STOP=0` para conservarlas; también se cambia desde Telegram con
-  `/parciales`, que guarda la preferencia en `data/config.json`).
+- **Subir**: arrastrar y soltar, con progreso, velocidad y tiempo restante, pausa y reanudación
+  exacta si se corta la conexión, sin límite de tamaño (salvo la red de seguridad de espacio
+  libre) y sin sobrescribir archivos. Las subidas a medias caducan y se borran a las 24 h sin
+  actividad (`PARTIAL_TTL_H`); los `.part` huérfanos (sin ficha) se borran siempre, y al parar el
+  contenedor se borran todas las pendientes (`WIPE_PARTIALS_ON_STOP=0` para conservarlas; también
+  se cambia desde Telegram con `/parciales`, que guarda la preferencia en `data/config.json`).
 - **Descargar**: lista los archivos de una carpeta montada en solo lectura, con casillas para
   elegir varios. Soporta reanudación por rangos HTTP (`Accept-Ranges`).
 - **Avisos**: mensaje de Telegram al terminar cada subida y cada descarga.
 - **Credenciales aleatorias**: al primer arranque se generan usuario y contraseña aleatorios, se
-  guardan en `data/creds.json` (600) (contraseña de 16 caracteres, con letras, números y símbolos como . ? ¿ ! * + _ -) y se muestran en el log del contenedor (`docker logs`).
-- **Control por Telegram**: bot propio que responde a `/credenciales` (verlas), `/cambiar` (botones:
-  nombre de usuario, contraseña, ambos aleatorios, cerrar) y, para ponerlas a mano,
+  guardan en `data/creds.json` (600) (contraseña de 16 caracteres, con letras, números y símbolos
+  como . ? ¿ ! * + _ -) y se muestran en el log del contenedor (`docker logs`).
+- **Control por Telegram**: bot propio que responde a `/credenciales` (verlas), `/cambiar`
+  (botones: nombre de usuario, contraseña, ambos aleatorios, cerrar) y, para ponerlas a mano,
   `/usuario <nombre>` y `/password <contraseña>`. Al cambiarlas se cierran las sesiones abiertas.
-- **Login**: página propia (`/login`), sesión por cookie
-  HttpOnly + Secure (30 días, sobrevive reinicios) y enlace para salir. La API acepta también
-  Basic Auth para scripts.
+- **Login**: página propia (`/login`), sesión por cookie HttpOnly (Secure si hay HTTPS, 30 días,
+  sobrevive reinicios) y enlace para salir. La API acepta también Basic Auth para scripts.
 - **Seguro por defecto**: todo protegido salvo `/healthz` y `/login`, límite de intentos por
   IP, nombres saneados, descargas atrapadas dentro de la carpeta compartida, contenedor `read_only`
   sin capacidades ni socket de Docker, publicado solo en `127.0.0.1`.
 - **Sin dependencias**: Python de la biblioteca estándar y HTML/CSS/JS sin librerías.
 
+## Cómo se usa
+
+### 1. Entrar
+
 ![Login](docs/login.png)
+
+Cada quien recibe un usuario y una contraseña. Tras 10 intentos fallidos en 5 minutos desde la
+misma IP, esa IP queda bloqueada temporalmente (`429`, o la página de login con el aviso).
+
+### 2. Elegir qué hacer
+
+![Portada](docs/portada.png)
+
+### 3. Subir
+
+La página de subida empieza vacía; se arrastra el archivo (o se pulsa para elegirlo):
+
+![Subir](docs/subir.png)
+
+Mientras sube se ve el porcentaje, cuánto falta y a qué velocidad va:
+
+![Subiendo](docs/subiendo.png)
+
+Se puede **pausar** y continuar más tarde, incluso después de cerrar el navegador o reiniciar el
+contenedor: el servidor reconoce el archivo por su nombre, tamaño y huella del primer trozo, y
+sigue desde el último byte confirmado.
+
+![Pausa](docs/pausa.png)
+
+Al terminar, el archivo queda en el NAS con su nombre (si ya existía uno igual, se guarda con un
+nombre único, nunca se sobrescribe) y se avisa por Telegram:
+
+![Subida completada](docs/subida-completada.png)
+
+Cancelar una subida pide confirmación porque borra del NAS lo ya enviado:
+
+![Cancelar](docs/cancelar.png)
+
+### 4. Descargar
+
+Los archivos que dejes en la carpeta compartida aparecen aquí; se pueden marcar varios y bajar a
+la vez, y el navegador reanuda si se corta:
 
 ![Descargar](docs/descargar.png)
 
-## Uso
+![Descargar selección](docs/descargar-seleccion.png)
+
+## Puesta en marcha
 
 ```bash
-cp .env.example .env          # rellena credenciales y rutas
+cp .env.example .env          # rellena rutas, UID/GID, Telegram (opcional)
 cp docker-compose.example.yml docker-compose.yml
 docker compose up -d --build
 
@@ -47,24 +90,56 @@ docker compose up -d
 docker compose stop
 ```
 
-- Dirección: la que apuntes al proxy inverso (`reverse-proxy.example.conf`).
+- Dirección: la que apuntes al proxy inverso (`reverse-proxy.example.conf`, con HTTPS y
+  `TRUST_PROXY=1`). Sin proxy, escucha solo en `127.0.0.1:8095` y puedes entrar por un túnel SSH.
 - Lo que se comparte para descargar se deja en la carpeta `SHARE_PATH` (se monta en solo lectura).
 - Lo que suben cae en `UPLOAD_PATH`.
-- Logs: `data/uploads.jsonl` y `data/downloads.jsonl` (hora, nombre, tamaño, IP).
+- Al parar el contenedor, el proxy devuelve una página de "servicio desactivado" en vez de un error.
+  Con `restart: unless-stopped`, un reinicio del servidor no lo vuelve a encender.
+- Versión y salud: `curl http://127.0.0.1:8095/healthz` responde `ok 1.0` sin pedir credenciales.
+  El historial de cambios está en [CHANGELOG.md](CHANGELOG.md).
 
-- Si hay un proxy inverso delante (nginx, caddy...), pon `TRUST_PROXY=1` en el entorno para que
-  se use la IP real del cliente (`X-Forwarded-For`) y `X-Forwarded-Proto` decida si la cookie va
-  con `Secure`. Sin proxy, déjalo en `0` y solo se cree la IP del socket.
-- `WEB_BASIC_AUTH=0` desactiva la autenticación básica HTTP (`Authorization: Basic`), que por
-  defecto se acepta para scripts; la web con formulario y cookie sigue igual.
-- `MAX_CONNS=64` limita las conexiones atendidas a la vez; si se llena, las nuevas reciben un
-  `503` inmediato en vez de abrir más hilos. `MAX_CONNS_IP=16` es el cupo por IP, para que una
-  sola no acapare todas (cabeceras lentas incluidas; el socket tiene 30 s de espera).
-- Si `DATA_DIR` y `UPLOAD_PATH` están en sistemas de ficheros distintos, el movimiento final
-  copia en vez de renombrar; lo normal es que sean la misma carpeta montada.
+### Variables de entorno
 
-Al parar el contenedor, el proxy devuelve una página de "servicio desactivado" en vez de un error.
-Con `restart: unless-stopped`, un reinicio del servidor no lo vuelve a encender.
+| Variable | Por defecto | Para qué |
+|---|---|---|
+| `PUID` / `PGID` | `1000` | Usuario/grupo del host dueño de los ficheros (`id -u` / `id -g`) |
+| `UPLOAD_PATH` | — | Carpeta del host donde caen las subidas (montada en `/destino`) |
+| `SHARE_PATH` | — | Carpeta del host que se ofrece para descargar (montada en `/compartir`, solo lectura) |
+| `MAX_FILE_GB` | `0` | Tamaño máximo de archivo; `0` = sin límite (`413` si se pasa) |
+| `CHUNK_MAX_MB` | `32` | Tamaño máximo de un trozo (`PATCH`); la web manda trozos de 8 MB |
+| `MIN_FREE_GB` | `100` | Espacio libre que se respeta siempre en el disco de subidas (`507` si no cabe) |
+| `PARTIAL_TTL_H` | `24` | Horas sin actividad tras las que se borra una subida a medias |
+| `WIPE_PARTIALS_ON_STOP` | `1` | `0` conserva las subidas a medias al parar el contenedor |
+| `MAX_CONNS` | `64` | Conexiones atendidas a la vez; al llenarse, `503` inmediato |
+| `MAX_CONNS_IP` | `16` | Cupo de conexiones simultáneas por IP; espera de cabeceras de 30 s (slowloris) |
+| `TRUST_PROXY` | `0` | `1` si hay proxy delante: se cree `X-Forwarded-For`/`X-Forwarded-Proto` |
+| `WEB_BASIC_AUTH` | `1` | `0` desactiva `Authorization: Basic` (la web con formulario y cookie sigue) |
+| `TG_TOKEN` / `TG_CHAT` | — | Bot y chat(s) que reciben los avisos de subida/descarga (varios ids por comas) |
+| `BOT_TOKEN` | — | Bot propio para consultar/cambiar credenciales (debe ser distinto del de avisos) |
+| `BOT_CHATS` | `TG_CHAT` | Chats autorizados para los comandos del bot |
+| `PUBLIC_URL` | — | Dirección que se muestra junto a las credenciales en Telegram |
+| `PORT` / `TMP_DIR` / `DATA_DIR` | `8080` / `UPLOAD_PATH/.entrada-tmp` / `/data` | Solo si se ejecuta fuera de Docker; el compose ya los fija |
+
+`TRUST_PROXY=1` solo debe ponerse si el puerto del contenedor no es accesible directamente: si no,
+cualquiera podría falsear su IP con `X-Forwarded-For`.
+
+## Control por Telegram
+
+Solo responde en chat personal (`private`) y solo a los `chat_id` de `BOT_CHATS`/`TG_CHAT`; en
+grupos no contesta y lo reenviado se ignora. Al cambiar credenciales se cierran las sesiones y se
+invalidan las subidas reanudables anteriores (van atadas a la credencial).
+
+| Comando | Qué hace |
+|---|---|
+| `/credenciales` | Muestra usuario y contraseña actuales |
+| `/cambiar` | Menú con botones: usuario, contraseña, ambos aleatorios, cerrar |
+| `/usuario <nombre>` | Pone el usuario a mano (3-32: letras, números, `. _ -`) |
+| `/password <contraseña>` | Pone la contraseña a mano (8-64, sin espacios) |
+| `/parciales` | Decide si al parar el contenedor se borran o conservan las subidas a medias |
+
+El bot necesita token propio (`BOT_TOKEN`): Telegram entrega los mensajes a una sola instancia,
+así que no puede ser el mismo bot que usa otra aplicación.
 
 ## Qué pasa por dentro
 
@@ -73,31 +148,92 @@ Con `restart: unless-stopped`, un reinicio del servidor no lo vuelve a encender.
 | `GET /login` · `POST /login` · `GET /logout` | Página de acceso, validación y cierre de sesión |
 | `GET /` | Portada con las dos opciones |
 | `GET /subir` · `GET /descargar` | Páginas de subida y descarga |
+| `GET /api/me` | Usuario actual (para la cabecera) |
 | `POST /api/init` | Abre una subida (o devuelve el offset de una ya empezada con la misma huella) |
 | `PATCH /api/upload/<id>` + `X-Upload-Offset` | Añade un trozo; al completar, guarda con nombre único |
-| `GET /api/files` | Lista de archivos compartidos |
 | `GET /api/upload/<id>` | Offset actual de una subida (reanudar tras recargar) |
 | `DELETE /api/file?name=<nombre>` | Borra una subida terminada (nunca si está en curso) |
+| `GET /api/files` | Lista de archivos compartidos |
 | `GET /api/download?f=<ruta>` | Descarga (200 o 206 por rango; un solo rango, multi se sirve entero) |
-| `PATCH /api/upload/<id>` | Ver arriba |
-| `GET /healthz` | Salud, sin autenticación |
+| `GET /healthz` | Salud, sin autenticación (`ok 1.0`) |
 | `HEAD` en cualquier ruta | Como `GET` pero sin cuerpo |
+
+El flujo de una subida es: `POST /api/init` con `{name, size, fingerprint}` → respuesta con `id`
+y `offset` (si ya había una igual a medias, ese `offset` es por dónde seguir) → repetir
+`PATCH /api/upload/<id>` con `X-Upload-Offset` y el trozo en el cuerpo hasta completar → `204`.
+El servidor escribe en `UPLOAD_PATH/.entrada-tmp/<id>.part` y al terminar renombra dentro de la
+misma carpeta (operación atómica; si `UPLOAD_PATH` y `DATA_DIR` están en discos distintos, copia).
+
+```bash
+# API con Basic Auth (scripts); guarda la cookie si prefieres el formulario
+A="amistad-2022:CONTRASEÑA"
+curl -u "$A" http://127.0.0.1:8095/api/files
+ID=$(curl -s -u "$A" -H 'Content-Type: application/json' \
+  -d '{"name":"foto.jpg","size":3,"fingerprint":"abc"}' \
+  http://127.0.0.1:8095/api/init | python3 -c 'import sys,json;print(json.load(sys.stdin)["id"])')
+printf 'hol' | curl -s -u "$A" -X PATCH -H "X-Upload-Offset: 0" --data-binary @- \
+  "http://127.0.0.1:8095/api/upload/$ID" -o /dev/null -w '%{http_code}\n'
+```
 
 Las sesiones se guardan en `data/sessions.json` (600) para que un reinicio del contenedor no
 cierre la sesión a quien ya entró; caducan tras 30 días completos aunque se sigan usando y van
 atadas a la huella de las credenciales: si cambian, las guardadas dejan de valer (además de
-borrarse de memoria). Las
-credenciales viven en `data/creds.json` (600) en claro a propósito: el bot las muestra con
-`/credenciales` y la autenticación básica necesita compararlas, así que ese fichero (y sus
-copias) debe tratarse como un secreto.
-
-El bot de control necesita un token propio (`BOT_TOKEN`): Telegram entrega los mensajes a una sola
-instancia, así que no puede ser el mismo bot que usa otra aplicación para leer comandos.
-Solo atiende en chat personal (`private`) y solo a los `chat_id` de `BOT_CHATS`/`TG_CHAT`:
-en grupos o supergrupos no responde, y los mensajes reenviados se ignoran.
+borrarse de memoria). Las credenciales viven en `data/creds.json` (600) en claro a propósito: el
+bot las muestra con `/credenciales` y la autenticación básica necesita compararlas, así que ese
+fichero (y sus copias) debe tratarse como un secreto.
 
 Los temporales van dentro de la carpeta de subidas (`.entrada-tmp`) para que el rename final no
 cruce sistemas de ficheros.
+
+## Operación
+
+- **Datos** (volumen `./data`): `creds.json`, `sessions.json`, `config.json` (preferencias del
+  bot), `meta/*.json` (fichas de subidas a medias) y los registros `uploads.jsonl` /
+  `downloads.jsonl` (hora, nombre, tamaño, IP). Todo son ficheros de texto plano con permisos
+  `0600`; los registros sirven para saber quién bajó qué.
+- **Copia de seguridad**: basta con copiar `./data` y las carpetas compartidas. Al restaurar en
+  otra máquina puedes copiar también las credenciales sin que se regeneren.
+- **Actualizar**: `git pull && docker compose up -d --build`. Las sesiones y las subidas a medias
+  sobreviven; las fichas antiguas sin huella de credencial se adoptan para poder reanudarlas.
+- **Apagar**: `docker compose stop` (o `down`). Primero cierra el puerto (las peticiones nuevas
+  reciben `503`), deja terminar hasta 8 s lo que está en curso y luego borra los parciales si así
+  está configurado.
+- **Registros**: `docker compose logs -f` (arranque, credenciales, errores) y los dos `.jsonl`.
+
+## Seguridad
+
+- Cabeceras en todas las respuestas: `Content-Security-Policy` (sin scripts externos), `nosniff`,
+  `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`, `Permissions-Policy` sin cámara/micro/
+  geolocalización y `Cache-Control: no-store` en lo dinámico.
+- Contraseñas comparadas en tiempo constante; sesiones con caducidad deslizante y absoluta de 30
+  días; `/logout` exige `Origin`/`Referer` del mismo host.
+- Tope de intentos por IP (10 fallos en 5 minutos), de conexiones totales y por IP, y de tamaño de
+  cabeceras; un cuerpo inesperado o `Transfer-Encoding` corta la conexión.
+- Los nombres se sanean y nunca se sobrescribe un archivo; las rutas de descarga no pueden salir
+  de `SHARE_PATH` (se normalizan y se comprueba que el destino resuelto siga dentro).
+- Contenedor `read_only`, `cap_drop: ALL`, `no-new-privileges`, sin socket de Docker, y el puerto
+  solo en `127.0.0.1` para que lo publique el proxy con TLS.
+
+## Solución de problemas
+
+- **No sé la contraseña**: pídela por Telegram con `/credenciales` (o mira `data/creds.json`).
+- **No llegan los avisos**: revisa `TG_TOKEN`/`TG_CHAT`; el bot de avisos y el de control deben
+  ser distintos. Errores internos también se notifican una vez cada 5 minutos.
+- **`507` al empezar**: `MIN_FREE_GB` está reservando espacio (o el disco está lleno). Bájalo o
+  libera espacio.
+- **Se queda en `503`**: se alcanzó `MAX_CONNS`/`MAX_CONNS_IP` o el contenedor está parándose.
+- **No veo los archivos que esperaba**: tienen que estar en `SHARE_PATH` (no en `UPLOAD_PATH`) y
+  el contenedor los ve en solo lectura; revisa permisos (`PUID`/`PGID`).
+- **El proxy no envía la IP real**: pon `TRUST_PROXY=1` y asegúrate de que el proxy manda
+  `X-Forwarded-For` y `X-Forwarded-Proto`.
+- **La subida se corta y no reanuda**: debe ser el mismo archivo (nombre, tamaño y primer trozo);
+  si las credenciales cambiaron, las subidas anteriores dejan de reanudarse a propósito.
+
+## Desarrollo
+
+Sin dependencias externas: `python3 app.py` con `DEST_DIR`, `DATA_DIR`, `SHARE_DIR` y `PORT`
+apuntando a carpetas de prueba. El código está en `app.py` (servidor y bot) y `static/`
+(HTML/CSS/JS); la página de cortesía para el proxy, en `static/buzon-apagado.html`.
 
 ## Licencia
 
