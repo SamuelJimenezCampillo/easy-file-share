@@ -2,6 +2,7 @@
 """Easy file share: buzón para subir ficheros grandes y página para descargar los compartidos."""
 import base64
 import errno
+import hashlib
 import hmac
 import html
 import json
@@ -47,6 +48,12 @@ LOCKS = {}
 AUTH_FAILS = {}
 # bytes servidos por fichero desde la última vez que se avisó (para detectar descarga completa)
 DL = {}
+# caché que nginx está delante: solo entonces se cree X-Forwarded-For / X-Forwarded-Proto
+TRUST_PROXY = os.environ.get("TRUST_PROXY", "0").strip().lower() in ("1", "true", "yes")
+SESSION_IO_LOCK = threading.Lock()
+FINAL_LOCK = threading.Lock()
+# bytes prometidos por subidas en curso (para reservar espacio en disco de verdad)
+RESERVED = {}
 SESSION_FILE = os.path.join(DATA, "sessions.json")
 SESSIONS = {}
 SESSION_TTL = 30 * 86400
@@ -78,13 +85,22 @@ def load_sessions():
 
 def save_sessions():
     try:
+        with LOCK:
+            snap = dict(SESSIONS)
         tmp = SESSION_FILE + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(SESSIONS, f)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, SESSION_FILE)
+        with SESSION_IO_LOCK:
+            with open(tmp, "w") as f:
+                json.dump(snap, f)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, SESSION_FILE)
     except OSError as e:
         log(f"no se pudo guardar sesiones: {e}")
+
+
+def release_upload(uid):
+    """Suelta el espacio reservado por una subida (fin, cancelación o caducidad)."""
+    with LOCK:
+        RESERVED.pop(uid, None)
 
 
 def log(msg):
@@ -182,6 +198,7 @@ def cleanup_partials():
                         pass
                 with LOCK:
                     LOCKS.pop(uid, None)
+                    RESERVED.pop(uid, None)
             removed += 1
             log(f"parcial caducado ({PARTIAL_TTL_H:.0f}h) borrado {uid[:8]}")
     if removed:
@@ -213,6 +230,7 @@ def wipe_partials():
         pass
     with LOCK:
         LOCKS.clear()
+        RESERVED.clear()
     return n
 
 
@@ -229,6 +247,7 @@ def cleanup_orphans():
             try:
                 os.remove(os.path.join(TMP, fn))
                 gone += 1
+                release_upload(uid)
                 log(f"parcial huérfano borrado {uid[:8]}")
             except OSError:
                 pass
@@ -298,7 +317,7 @@ def save_creds():
 
 
 def log_creds(label):
-    log(f"{label}: usuario={CREDS['user']} contraseña={CREDS['password']}")
+    log(f"{label}: usuario={CREDS['user']} contraseña=(oculta)")
     log("  (para cambiarlas: bot de Telegram, comandos /credenciales y /cambiar)")
 
 
@@ -328,7 +347,7 @@ def change_creds(user=None, password=None):
     with LOCK:
         SESSIONS.clear()
     save_sessions()
-    log(f"credenciales cambiadas: usuario={CREDS['user']} contraseña={CREDS['password']} (sesiones cerradas)")
+    log(f"credenciales cambiadas: usuario={CREDS['user']} contraseña=(oculta) (sesiones cerradas)")
 
 
 def tg_call(method, params=None, timeout=40):
@@ -672,13 +691,31 @@ def bot_loop():
             time.sleep(5)
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 64
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "easyfileshare"
+    sys_version = ""
     protocol_version = "HTTP/1.1"
+    timeout = 120  # corta clientes que dejan la conexión colgada
 
     # ---------- utilidades ----------
     def log_message(self, fmt, *args):
         pass
+
+    def sec_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "same-origin")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
+            "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'",
+        )
 
     def send_json(self, code, obj):
         body = json.dumps(obj).encode()
@@ -686,6 +723,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.sec_headers()
         self.end_headers()
         self.wfile.write(body)
 
@@ -695,6 +733,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.sec_headers()
         self.end_headers()
         self.wfile.write(body)
 
@@ -705,12 +744,43 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(page)))
         self.send_header("Cache-Control", "no-store")
+        self.sec_headers()
         self.end_headers()
         self.wfile.write(page)
 
+    def peer_ip(self):
+        return self.client_address[0] or "?"
+
     def client_ip(self):
+        """IP real solo si hay un proxy de confianza delante; si no, la del socket."""
         fwd = self.headers.get("X-Forwarded-For", "")
-        return (fwd.split(",")[0].strip() if fwd else self.client_address[0]) or "?"
+        if TRUST_PROXY and fwd:
+            return fwd.split(",")[0].strip() or self.peer_ip()
+        return self.peer_ip()
+
+    def is_https(self):
+        if TRUST_PROXY:
+            return self.headers.get("X-Forwarded-Proto", "").strip().lower() == "https"
+        return PUBLIC_URL.startswith("https://")
+
+    def same_origin(self):
+        """Freno CSRF: si el navegador manda Origin/Referer, debe ser nuestro host."""
+        host = (self.headers.get("Host") or "").strip().lower()
+        for h in ("Origin", "Referer"):
+            v = self.headers.get(h)
+            if not v:
+                continue
+            if v.strip().lower() == "null":
+                return False
+            ph = urllib.parse.urlsplit(v)
+            if not ph.netloc or ph.netloc.lower() != host:
+                return False
+        return True
+
+    def session_key(self):
+        tok = self.cookie_session()
+        base = ("tok:" + tok) if tok else "basic"
+        return hashlib.sha256(base.encode("utf-8")).hexdigest()[:16]
 
     def redirect(self, loc):
         self.send_response(303)
@@ -745,16 +815,22 @@ class Handler(BaseHTTPRequestHandler):
             return token
 
     def cred_check(self, u, p):
-        ip = self.client_ip()
+        ip = self.peer_ip()
         now = time.time()
         with LOCK:
+            if len(AUTH_FAILS) > 1000:
+                for k in [k for k, v in AUTH_FAILS.items() if not v]:
+                    AUTH_FAILS.pop(k, None)
             fails = [t for t in AUTH_FAILS.get(ip, []) if now - t < 300]
-            AUTH_FAILS[ip] = fails
+            if fails:
+                AUTH_FAILS[ip] = fails
+            else:
+                AUTH_FAILS.pop(ip, None)
             if len(fails) >= 10:
                 return False, True
-        ok = hmac.compare_digest(u.encode("utf-8"), CREDS["user"].encode("utf-8")) and hmac.compare_digest(
-            p.encode("utf-8"), CREDS["password"].encode("utf-8")
-        )
+        ok_u = hmac.compare_digest(u.encode("utf-8"), CREDS["user"].encode("utf-8"))
+        ok_p = hmac.compare_digest(p.encode("utf-8"), CREDS["password"].encode("utf-8"))
+        ok = ok_u and ok_p
         if not ok:
             with LOCK:
                 AUTH_FAILS.setdefault(ip, []).append(now)
@@ -803,7 +879,15 @@ class Handler(BaseHTTPRequestHandler):
         u = (qs.get("user") or [""])[0]
         pw = (qs.get("pass") or [""])[0]
         nxt = (qs.get("next") or ["/"])[0]
-        if not nxt.startswith("/") or nxt.startswith("//"):
+        pu = urllib.parse.urlsplit(nxt)
+        if (
+            not nxt.startswith("/")
+            or nxt.startswith("//")
+            or "\\" in nxt
+            or any(ord(c) < 32 for c in nxt)
+            or pu.scheme
+            or pu.netloc
+        ):
             nxt = "/"
         ok, limited = self.cred_check(u, pw)
         if limited:
@@ -819,9 +903,10 @@ class Handler(BaseHTTPRequestHandler):
         save_sessions()
         self.send_response(303)
         self.send_header("Location", nxt)
+        secure = "; Secure" if self.is_https() else ""
         self.send_header(
             "Set-Cookie",
-            f"efs_session={token}; Path=/; Max-Age={SESSION_TTL}; HttpOnly; Secure; SameSite=Lax",
+            f"efs_session={token}; Path=/; Max-Age={SESSION_TTL}; HttpOnly{secure}; SameSite=Lax",
         )
         self.send_header("Content-Length", "0")
         self.send_header("Cache-Control", "no-store")
@@ -834,6 +919,8 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return None
         if n <= 0 or n > 65536:
+            if n > 65536:
+                self.close_connection = True
             return None
         try:
             return json.loads(self.rfile.read(n))
@@ -861,8 +948,10 @@ class Handler(BaseHTTPRequestHandler):
                 save_sessions()
             self.send_response(303)
             self.send_header("Location", "/login")
+            secure = "; Secure" if self.is_https() else ""
             self.send_header(
-                "Set-Cookie", "efs_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"
+                "Set-Cookie",
+                f"efs_session=; Path=/; Max-Age=0; HttpOnly{secure}; SameSite=Lax",
             )
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -917,6 +1006,8 @@ class Handler(BaseHTTPRequestHandler):
                     end = int(b) if b else size - 1
             except ValueError:
                 start, end = 0, size - 1
+            start = max(0, start)
+            end = min(end, size - 1)
             if size == 0:
                 start, end = 0, 0
             elif start > end or start >= size:
@@ -938,8 +1029,8 @@ class Handler(BaseHTTPRequestHandler):
             "Content-Disposition",
             f'attachment; filename="{disp}"; filename*=UTF-8\'\'{disp}',
         )
-        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "no-store")
+        self.sec_headers()
         self.end_headers()
         sent = 0
         ip = self.client_ip()
@@ -1009,6 +1100,10 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
     def do_POST(self):
+        if not self.same_origin():
+            self.close_connection = True
+            self.send_json(403, {"ok": False, "error": "origen no permitido"})
+            return
         path = urllib.parse.urlparse(self.path).path
         if path == "/login":
             self.handle_form_login()
@@ -1046,6 +1141,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         cleanup_orphans()
         cleanup_partials()
+        sess = self.session_key()
         # ¿reanudar una subida previa con la misma huella?
         with LOCK:
             for uid in os.listdir(META):
@@ -1061,6 +1157,7 @@ class Handler(BaseHTTPRequestHandler):
                 if (
                     m.get("fingerprint") == fp
                     and m.get("size") == size
+                    and (not m.get("sess") or m.get("sess") == sess)
                     and os.path.exists(part)
                 ):
                     off = os.path.getsize(part)
@@ -1072,14 +1169,24 @@ class Handler(BaseHTTPRequestHandler):
                         return
         uid = secrets.token_hex(12)
         with LOCK:
+            # se descuenta también lo prometido por las otras subidas en curso
+            sin_sitio = free_bytes() - size - sum(RESERVED.values()) < MIN_FREE
+        if sin_sitio:
+            self.send_json(
+                507, {"ok": False, "error": "no hay espacio suficiente en el NAS ahora mismo"}
+            )
+            return
+        with LOCK:
             os.makedirs(TMP, exist_ok=True)
             os.makedirs(META, exist_ok=True)
+            RESERVED[uid] = size
             with open(os.path.join(META, uid + ".json"), "w") as f:
                 json.dump(
                     {
                         "name": name,
                         "size": size,
                         "fingerprint": fp,
+                        "sess": sess,
                         "ip": self.client_ip(),
                         "ts": int(time.time()),
                     },
@@ -1091,6 +1198,10 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- DELETE ----------
     def do_DELETE(self):
+        if not self.same_origin():
+            self.close_connection = True
+            self.send_json(403, {"ok": False, "error": "origen no permitido"})
+            return
         if not self.require_auth():
             return
         u = urllib.parse.urlparse(self.path)
@@ -1111,6 +1222,7 @@ class Handler(BaseHTTPRequestHandler):
                         pass
                 with LOCK:
                     LOCKS.pop(uid, None)
+                    RESERVED.pop(uid, None)
             log(f"subida cancelada {uid[:8]}")
             self.send_json(200, {"ok": True})
             return
@@ -1147,6 +1259,10 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- PATCH ----------
     def do_PATCH(self):
+        if not self.same_origin():
+            self.close_connection = True
+            self.send_json(403, {"ok": False, "error": "origen no permitido"})
+            return
         if not self.require_auth():
             return
         path = urllib.parse.urlparse(self.path).path
@@ -1171,8 +1287,10 @@ class Handler(BaseHTTPRequestHandler):
         if not os.path.exists(meta_path):
             self.send_json(404, {"ok": False, "error": "subida caducada o inexistente"})
             return
-        body = self.rfile.read(length) if length else b""
         with upload_lock(uid):
+            if not os.path.exists(meta_path):
+                self.send_json(404, {"ok": False, "error": "subida caducada o inexistente"})
+                return
             with open(meta_path) as f:
                 meta = json.load(f)
             part = os.path.join(TMP, uid + ".part")
@@ -1185,38 +1303,67 @@ class Handler(BaseHTTPRequestHandler):
                     409, {"ok": False, "error": "offset incorrecto", "offset": cur}
                 )
                 return
-            if cur + len(body) > meta["size"]:
-                self.send_json(400, {"ok": False, "error": "datos de más"})
-                return
-            if len(body) == 0 and meta["size"] > 0:
-                self.send_json(200, {"ok": True, "id": uid, "offset": cur, "done": False})
-                return
-            with open(part, "ab") as f:
-                f.write(body)
-            new = cur + len(body)
-            if new < meta["size"]:
-                self.send_json(
-                    200,
-                    {
-                        "ok": True,
-                        "id": uid,
-                        "offset": new,
-                        "done": False,
-                        "size": meta["size"],
-                    },
-                )
-                return
+            if cur >= meta["size"]:
+                # ya tiene todos los bytes (p. ej. no llegó a finalizar): no espera cuerpo
+                if length:
+                    self.close_connection = True
+                    self.send_json(400, {"ok": False, "error": "datos de más"})
+                    return
+                new = cur
+            else:
+                if length == 0:
+                    self.send_json(200, {"ok": True, "id": uid, "offset": cur, "done": False})
+                    return
+                if cur + length > meta["size"]:
+                    self.close_connection = True
+                    self.send_json(400, {"ok": False, "error": "datos de más"})
+                    return
+                # en streaming a disco (64 KB) para no cargar el trozo entero en memoria
+                left = length
+                written = 0
+                try:
+                    with open(part, "ab") as f:
+                        while left > 0:
+                            buf = self.rfile.read(min(65536, left))
+                            if not buf:
+                                break
+                            f.write(buf)
+                            written += len(buf)
+                            left -= len(buf)
+                except OSError:
+                    log(f"error escribiendo trozo {uid[:8]}")
+                    self.close_connection = True
+                    return
+                if written != length:
+                    log(f"trozo incompleto {uid[:8]} ({written}/{length})")
+                    self.close_connection = True
+                    self.send_json(400, {"ok": False, "error": "trozo incompleto"})
+                    return
+                new = cur + written
+                if new < meta["size"]:
+                    self.send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "id": uid,
+                            "offset": new,
+                            "done": False,
+                            "size": meta["size"],
+                        },
+                    )
+                    return
             # ---- completar ----
             final_name = sanitize(meta.get("name"))
             try:
-                dest = unique_path(final_name)
-                try:
-                    os.replace(part, dest)
-                except OSError as ex:
-                    if ex.errno != errno.EXDEV:
-                        raise
-                    # /data y /destino son montajes distintos aunque compartan disco
-                    shutil.move(part, dest)
+                with FINAL_LOCK:
+                    dest = unique_path(final_name)
+                    try:
+                        os.replace(part, dest)
+                    except OSError as ex:
+                        if ex.errno != errno.EXDEV:
+                            raise
+                        # /data y /destino son montajes distintos aunque compartan disco
+                        shutil.move(part, dest)
             except OSError as e:
                 log(f"finalize error {uid[:8]}: {e}")
                 notify(f"\u26a0\ufe0f Error guardando una subida en Easy file share\n{final_name}\n{e}")
@@ -1228,6 +1375,7 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             with LOCK:
                 LOCKS.pop(uid, None)
+                RESERVED.pop(uid, None)
             rec = {
                 "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
                 "name": os.path.basename(dest),
@@ -1257,7 +1405,6 @@ class Handler(BaseHTTPRequestHandler):
                 },
             )
 
-
 def main():
     for d in (DATA, TMP, META, DEST):
         os.makedirs(d, exist_ok=True)
@@ -1284,7 +1431,7 @@ def main():
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    Server(("0.0.0.0", PORT), Handler).serve_forever()
 
 
 if __name__ == "__main__":
