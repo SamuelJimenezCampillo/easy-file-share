@@ -1,5 +1,10 @@
 # Cambios
 
+## 1.1.2 (2026-12-23)
+
+- **Solo `/password`**: se quitan los alias (`/pass`, `/clave`, `/contrasena`, `/contraseña` y
+  `/contrase`). Cualquier otro comando responde «No conozco ese comando».
+
 ## 1.1.1 (2026-12-23)
 
 - **Ayuda del bot**: la línea de `/password` recomendaba `/contraseña`, pero Telegram corta los

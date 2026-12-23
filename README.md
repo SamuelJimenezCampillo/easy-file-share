@@ -24,8 +24,7 @@ descarga termina, así sabes cuándo apagarlo.
   `/credenciales` por Telegram o en `data/creds.json`.
 - **Control por Telegram**: bot propio que responde a `/credenciales` (verlas), `/cambiar`
   (botones: nombre de usuario, contraseña, ambos aleatorios, cerrar) y, para ponerlas a mano,
-  `/usuario <nombre>` y `/password <contraseña>` (también valen `/clave` y `/contrasena`). Al
-  cambiarlas se cierran las sesiones abiertas.
+  `/usuario <nombre>` y `/password <contraseña>`. Al cambiarlas se cierran las sesiones abiertas.
 - **Login**: página propia (`/login`), sesión por cookie HttpOnly (Secure si hay HTTPS, 30 días,
   sobrevive reinicios) y enlace para salir. La API acepta también Basic Auth para scripts.
 - **Seguro por defecto**: todo protegido salvo `/healthz` y `/login`, límite de intentos por
@@ -103,7 +102,7 @@ docker compose stop
 - Lo que suben cae en `UPLOAD_PATH`.
 - Al parar el contenedor, el proxy devuelve una página de "servicio desactivado" en vez de un error.
   Con `restart: unless-stopped`, un reinicio del servidor no lo vuelve a encender.
-- Versión y salud: `curl http://127.0.0.1:8095/healthz` responde `ok 1.1.1` sin pedir credenciales.
+- Versión y salud: `curl http://127.0.0.1:8095/healthz` responde `ok 1.1.2` sin pedir credenciales.
   El historial de cambios está en [CHANGELOG.md](CHANGELOG.md).
 
 ### Variables de entorno
@@ -163,7 +162,7 @@ los avisos; en ese momento lo registra y lo muestra en el log.
 | `DELETE /api/file?name=<nombre>` | Borra una subida terminada (nunca si está en curso) |
 | `GET /api/files` | Lista de archivos compartidos |
 | `GET /api/download?f=<ruta>` | Descarga (200 o 206 por rango; un solo rango, multi se sirve entero) |
-| `GET /healthz` | Salud, sin autenticación (`ok 1.1.1`) |
+| `GET /healthz` | Salud, sin autenticación (`ok 1.1.2`) |
 | `HEAD` en cualquier ruta | Como `GET` pero sin cuerpo |
 
 El flujo de una subida es: `POST /api/init` con `{name, size, fingerprint}` → respuesta con `id`

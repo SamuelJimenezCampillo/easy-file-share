@@ -24,7 +24,7 @@ import urllib.request
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 PORT = int(os.environ.get("PORT", "8080"))
 DEST = os.environ.get("DEST_DIR", "/destino")
 DATA = os.environ.get("DATA_DIR", "/data")
@@ -932,7 +932,7 @@ def bot_handle_message(msg):
             bot_error(chat, "Argumento no válido", "Uso: /parciales borrar  o  /parciales conservar")
         else:
             tg_send(chat, partials_text(), partials_keyboard(), parse_mode="HTML")
-    elif cmd in ("/password", "/pass", "/clave", "/contraseña", "/contrasena", "/contrase"):
+    elif cmd == "/password":
         if not arg:
             ask_pending(chat, "pass")
             return
