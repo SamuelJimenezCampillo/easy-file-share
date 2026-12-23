@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import sys
 import traceback
 import threading
@@ -30,6 +31,7 @@ MIN_FREE = float(os.environ.get("MIN_FREE_GB", "100")) * 1024 ** 3
 MAX_FILE = float(os.environ.get("MAX_FILE_GB", "0")) * 1024 ** 3
 CHUNK_MAX = int(os.environ.get("CHUNK_MAX_MB", "32")) * 1024 ** 2
 PARTIAL_TTL_H = float(os.environ.get("PARTIAL_TTL_H", "24"))
+WIPE_ON_STOP = os.environ.get("WIPE_PARTIALS_ON_STOP", "1").strip().lower() not in ("0", "false", "no")
 TG_TOKEN = os.environ.get("TG_TOKEN", "")
 TG_CHAT = os.environ.get("TG_CHAT", "")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -185,6 +187,52 @@ def cleanup_partials():
     if removed:
         log(f"limpieza: {removed} subida(s) parcial(es) caducada(s)")
     return removed
+
+
+def wipe_partials():
+    """Borra TODAS las subidas a medias (parciales y fichas). Devuelve cuántas."""
+    n = 0
+    try:
+        for fn in os.listdir(TMP):
+            if fn.endswith(".part"):
+                try:
+                    os.remove(os.path.join(TMP, fn))
+                    n += 1
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    try:
+        for fn in os.listdir(META):
+            if fn.endswith(".json"):
+                try:
+                    os.remove(os.path.join(META, fn))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    with LOCK:
+        LOCKS.clear()
+    return n
+
+
+def cleanup_orphans():
+    """Borra .part sin ficha (huérfanos): ya no se pueden reanudar."""
+    try:
+        parts = [f for f in os.listdir(TMP) if f.endswith(".part")]
+    except OSError:
+        return 0
+    gone = 0
+    for fn in parts:
+        uid = fn[:-5]
+        if not os.path.exists(os.path.join(META, uid + ".json")):
+            try:
+                os.remove(os.path.join(TMP, fn))
+                gone += 1
+                log(f"parcial huérfano borrado {uid[:8]}")
+            except OSError:
+                pass
+    return gone
 
 
 def list_shared():
@@ -858,6 +906,7 @@ class Handler(BaseHTTPRequestHandler):
                 },
             )
             return
+        cleanup_orphans()
         cleanup_partials()
         # ¿reanudar una subida previa con la misma huella?
         with LOCK:
@@ -1084,7 +1133,18 @@ def main():
         threading.Thread(target=bot_loop, daemon=True).start()
     elif BOT_TOKEN and not BOT_CHATS:
         log("BOT_TOKEN sin BOT_CHATS: no se activa el bot")
+    cleanup_orphans()
     cleanup_partials()
+
+    def _stop(signum, _frame):
+        log(f"parando el contenedor (señal {signum})")
+        if WIPE_ON_STOP:
+            n = wipe_partials()
+            log(f"borradas {n} subida(s) parcial(es) al parar")
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
 
 
