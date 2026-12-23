@@ -1,0 +1,591 @@
+#!/usr/bin/env python3
+"""Easy file share: buzón para subir ficheros grandes y página para descargar los compartidos."""
+import base64
+import errno
+import hmac
+import json
+import os
+import re
+import secrets
+import shutil
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT = int(os.environ.get("PORT", "8080"))
+USER = os.environ.get("BUZON_USER", "")
+PASS = os.environ.get("BUZON_PASS", "")
+DEST = os.environ.get("DEST_DIR", "/destino")
+DATA = os.environ.get("DATA_DIR", "/data")
+SHARE = os.environ.get("SHARE_DIR", "/compartir")
+TMP = os.environ.get("TMP_DIR") or os.path.join(DEST, ".entrada-tmp")
+META = os.path.join(DATA, "meta")
+LOG = os.path.join(DATA, "uploads.jsonl")
+DLOG = os.path.join(DATA, "downloads.jsonl")
+MIN_FREE = float(os.environ.get("MIN_FREE_GB", "100")) * 1024 ** 3
+MAX_FILE = float(os.environ.get("MAX_FILE_GB", "0")) * 1024 ** 3
+CHUNK_MAX = int(os.environ.get("CHUNK_MAX_MB", "32")) * 1024 ** 2
+TG_TOKEN = os.environ.get("TG_TOKEN", "")
+TG_CHAT = os.environ.get("TG_CHAT", "")
+HERE = os.path.dirname(os.path.abspath(__file__))
+PAGES = {
+    "/": "home.html",
+    "/subir": "upload.html",
+    "/descargar": "download.html",
+}
+
+LOCK = threading.Lock()
+LOCKS = {}
+AUTH_FAILS = {}
+# bytes servidos por fichero desde la última vez que se avisó (para detectar descarga completa)
+DL = {}
+
+
+def log(msg):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
+
+
+def human(n):
+    for u in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or u == "TB":
+            return f"{n:.0f} {u}" if u in ("B", "KB") else f"{n:.1f} {u}"
+        n /= 1024
+    return f"{n} B"
+
+
+def upload_lock(uid):
+    with LOCK:
+        return LOCKS.setdefault(uid, threading.Lock())
+
+
+def free_bytes():
+    st = os.statvfs(DATA)
+    return st.f_bavail * st.f_frsize
+
+
+def sanitize(name):
+    name = (name or "").replace("\\", "/").split("/")[-1]
+    name = "".join(c for c in name if ord(c) >= 32 and c != "\x7f")
+    name = re.sub(r'[<>:"|?*]', "_", name).strip().strip(".")
+    if not name:
+        name = "archivo"
+    if len(name.encode("utf-8", "ignore")) > 200:
+        stem, ext = os.path.splitext(name)
+        ext = ext[:20]
+        b = stem.encode("utf-8", "ignore")[: 200 - len(ext.encode())]
+        name = b.decode("utf-8", "ignore").strip() + ext
+    return name
+
+
+def unique_path(name):
+    stem, ext = os.path.splitext(name)
+    cand = name
+    i = 2
+    while os.path.exists(os.path.join(DEST, cand)):
+        cand = f"{stem} ({i}){ext}"
+        i += 1
+    return os.path.join(DEST, cand)
+
+
+def notify(text):
+    if not TG_TOKEN or not TG_CHAT:
+        return
+
+    def _send():
+        try:
+            data = urllib.parse.urlencode({"chat_id": TG_CHAT, "text": text}).encode()
+            req = urllib.request.Request(
+                f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage", data=data
+            )
+            urllib.request.urlopen(req, timeout=15).read()
+        except Exception as e:  # noqa: BLE001
+            log(f"telegram error: {e}")
+
+    threading.Thread(target=_send, daemon=True).start()
+
+
+def list_shared():
+    out = []
+    base = os.path.abspath(SHARE)
+    for root, dirs, files in os.walk(base):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for fn in sorted(files):
+            if fn.startswith("."):
+                continue
+            p = os.path.join(root, fn)
+            if os.path.islink(p) or not os.path.isfile(p):
+                continue
+            rel = os.path.relpath(p, base).replace(os.sep, "/")
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            out.append(
+                {"path": rel, "name": rel, "size": st.st_size, "mtime": int(st.st_mtime)}
+            )
+    out.sort(key=lambda x: (-x["mtime"], x["name"].lower()))
+    return out
+
+
+def resolve_shared(rel):
+    """Devuelve la ruta real de un fichero de /compartir o None si no es válido."""
+    if not rel or rel.startswith("/") or "\x00" in rel:
+        return None
+    base = os.path.realpath(SHARE)
+    p = os.path.realpath(os.path.join(base, rel))
+    if not p.startswith(base + os.sep):
+        return None
+    if os.path.islink(p) or not os.path.isfile(p):
+        return None
+    return p
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "easyfileshare"
+    protocol_version = "HTTP/1.1"
+
+    # ---------- utilidades ----------
+    def log_message(self, fmt, *args):
+        pass
+
+    def send_json(self, code, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_text(self, code, text, ctype="text/plain; charset=utf-8"):
+        body = text.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_page(self, filename):
+        with open(os.path.join(HERE, "static", filename), "rb") as f:
+            page = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(page)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(page)
+
+    def client_ip(self):
+        fwd = self.headers.get("X-Forwarded-For", "")
+        return (fwd.split(",")[0].strip() if fwd else self.client_address[0]) or "?"
+
+    def authed(self):
+        ip = self.client_ip()
+        now = time.time()
+        with LOCK:
+            fails = [t for t in AUTH_FAILS.get(ip, []) if now - t < 300]
+            AUTH_FAILS[ip] = fails
+            if len(fails) >= 10:
+                return False, True
+        h = self.headers.get("Authorization", "")
+        ok = False
+        if h.startswith("Basic "):
+            try:
+                raw = base64.b64decode(h[6:]).decode("utf-8")
+                u, _, p = raw.partition(":")
+                ok = hmac.compare_digest(u, USER) and hmac.compare_digest(p, PASS)
+            except Exception:  # noqa: BLE001
+                ok = False
+        if not ok:
+            with LOCK:
+                AUTH_FAILS.setdefault(ip, []).append(now)
+        return ok, False
+
+    def require_auth(self):
+        ok, limited = self.authed()
+        if limited:
+            self.send_json(429, {"ok": False, "error": "demasiados intentos"})
+            return False
+        if not ok:
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="Easy file share"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return False
+        return True
+
+    def body_json(self):
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return None
+        if n <= 0 or n > 65536:
+            return None
+        try:
+            return json.loads(self.rfile.read(n))
+        except Exception:  # noqa: BLE001
+            return None
+
+    # ---------- GET ----------
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        if path == "/healthz":
+            self.send_text(200, "ok")
+            return
+        if not self.require_auth():
+            return
+        if path in PAGES:
+            self.send_page(PAGES[path])
+            return
+        if path == "/api/me":
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "max_chunk": CHUNK_MAX,
+                    "max_file": int(MAX_FILE),
+                    "min_free": int(MIN_FREE),
+                },
+            )
+            return
+        if path == "/api/files":
+            try:
+                self.send_json(200, {"ok": True, "files": list_shared()})
+            except Exception as e:  # noqa: BLE001
+                self.send_json(500, {"ok": False, "error": f"no se pudo listar: {e}"})
+            return
+        if path == "/api/download":
+            self.serve_download(parsed.query)
+            return
+        self.send_json(404, {"ok": False, "error": "no existe"})
+
+    def serve_download(self, query):
+        qs = urllib.parse.parse_qs(query)
+        rel = (qs.get("f") or [""])[0]
+        p = resolve_shared(rel)
+        if not p:
+            self.send_json(404, {"ok": False, "error": "fichero no encontrado"})
+            return
+        size = os.path.getsize(p)
+        start, end = 0, size - 1
+        partial = False
+        rng = self.headers.get("Range")
+        if rng and rng.startswith("bytes="):
+            spec = rng[6:].split(",")[0].strip()
+            a, _, b = spec.partition("-")
+            try:
+                if a == "":
+                    start = max(0, size - int(b))
+                else:
+                    start = int(a)
+                    end = int(b) if b else size - 1
+            except ValueError:
+                start, end = 0, size - 1
+            if size == 0:
+                start, end = 0, 0
+            elif start > end or start >= size:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            partial = True
+        length = 0 if size == 0 else end - start + 1
+        self.send_response(206 if partial else 200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(length))
+        self.send_header("Accept-Ranges", "bytes")
+        if partial:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        disp = urllib.parse.quote(os.path.basename(rel))
+        self.send_header(
+            "Content-Disposition",
+            f'attachment; filename="{disp}"; filename*=UTF-8\'\'{disp}',
+        )
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        sent = 0
+        ip = self.client_ip()
+        try:
+            with open(p, "rb") as f:
+                f.seek(start)
+                remaining = length
+                while remaining > 0:
+                    buf = f.read(min(512 * 1024, remaining))
+                    if not buf:
+                        break
+                    self.wfile.write(buf)
+                    remaining -= len(buf)
+                    sent += len(buf)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            log(f"descarga cortada {rel} ({human(sent)}/{human(length)}) ip={ip}")
+            return
+        self.track_download(rel, size, sent, ip, partial)
+
+    def track_download(self, rel, size, sent, ip, partial):
+        now = time.time()
+        notify_now = False
+        with LOCK:
+            cur = DL.get(rel)
+            if not cur or now - cur["ts"] > 6 * 3600 or cur.get("notified"):
+                cur = {"bytes": 0, "ts": now}
+            if not partial:
+                cur["bytes"] = sent
+            else:
+                cur["bytes"] += sent
+            cur["ts"] = now
+            if cur["bytes"] >= size and size > 0 and not cur.get("notified"):
+                notify_now = True
+                DL.pop(rel, None)
+            else:
+                DL[rel] = cur
+        if not notify_now:
+            return
+        rec = {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "name": rel,
+            "size": size,
+            "ip": ip,
+        }
+        log(f"descarga completa {rel} ({human(size)}) ip={ip}")
+        try:
+            with open(DLOG, "a") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+        notify(
+            "\U0001f4e5 Descarga completada en Easy file share\n"
+            f"{rel}\n{human(size)} \u00b7 {ip}"
+        )
+
+    # ---------- POST ----------
+    def do_POST(self):
+        if not self.require_auth():
+            return
+        path = urllib.parse.urlparse(self.path).path
+        if path != "/api/init":
+            self.send_json(404, {"ok": False, "error": "no existe"})
+            return
+        data = self.body_json()
+        if not isinstance(data, dict):
+            self.send_json(400, {"ok": False, "error": "petición inválida"})
+            return
+        try:
+            size = int(data.get("size", -1))
+        except (TypeError, ValueError):
+            size = -1
+        name = str(data.get("name", ""))[:300]
+        fp = str(data.get("fingerprint", ""))[:400]
+        if size < 0 or not name:
+            self.send_json(400, {"ok": False, "error": "faltan datos"})
+            return
+        if MAX_FILE and size > MAX_FILE:
+            self.send_json(413, {"ok": False, "error": "el archivo supera el máximo"})
+            return
+        libre = free_bytes()
+        if libre - size < MIN_FREE:
+            self.send_json(
+                507,
+                {
+                    "ok": False,
+                    "error": f"no hay espacio suficiente en el NAS (libre: {human(libre)})",
+                },
+            )
+            return
+        # ¿reanudar una subida previa con la misma huella?
+        with LOCK:
+            for uid in os.listdir(META):
+                if not uid.endswith(".json"):
+                    continue
+                try:
+                    with open(os.path.join(META, uid)) as f:
+                        m = json.load(f)
+                except Exception:  # noqa: BLE001
+                    continue
+                uid = uid[:-5]
+                part = os.path.join(TMP, uid + ".part")
+                if (
+                    m.get("fingerprint") == fp
+                    and m.get("size") == size
+                    and os.path.exists(part)
+                ):
+                    off = os.path.getsize(part)
+                    if off <= size:
+                        self.send_json(
+                            200,
+                            {"ok": True, "id": uid, "offset": off, "name": m.get("name")},
+                        )
+                        return
+        uid = secrets.token_hex(12)
+        with LOCK:
+            os.makedirs(TMP, exist_ok=True)
+            os.makedirs(META, exist_ok=True)
+            with open(os.path.join(META, uid + ".json"), "w") as f:
+                json.dump(
+                    {
+                        "name": name,
+                        "size": size,
+                        "fingerprint": fp,
+                        "ip": self.client_ip(),
+                        "ts": int(time.time()),
+                    },
+                    f,
+                )
+            open(os.path.join(TMP, uid + ".part"), "wb").close()
+        log(f"init {uid[:8]} name={name!r} size={size} ip={self.client_ip()}")
+        self.send_json(200, {"ok": True, "id": uid, "offset": 0, "name": name})
+
+    # ---------- PATCH ----------
+    def do_PATCH(self):
+        if not self.require_auth():
+            return
+        path = urllib.parse.urlparse(self.path).path
+        m = re.fullmatch(r"/api/upload/([0-9a-f]{24})", path)
+        if not m:
+            self.send_json(404, {"ok": False, "error": "no existe"})
+            return
+        uid = m.group(1)
+        try:
+            offset = int(self.headers.get("X-Upload-Offset", "-1"))
+            length = int(self.headers.get("Content-Length", "-1"))
+        except ValueError:
+            self.send_json(400, {"ok": False, "error": "cabeceras inválidas"})
+            return
+        if offset < 0 or length < 0:
+            self.send_json(400, {"ok": False, "error": "cabeceras inválidas"})
+            return
+        if length > CHUNK_MAX:
+            self.send_json(413, {"ok": False, "error": "trozo demasiado grande"})
+            return
+        meta_path = os.path.join(META, uid + ".json")
+        if not os.path.exists(meta_path):
+            self.send_json(404, {"ok": False, "error": "subida caducada o inexistente"})
+            return
+        body = self.rfile.read(length) if length else b""
+        with upload_lock(uid):
+            with open(meta_path) as f:
+                meta = json.load(f)
+            part = os.path.join(TMP, uid + ".part")
+            if not os.path.exists(part):
+                self.send_json(404, {"ok": False, "error": "subida inexistente"})
+                return
+            cur = os.path.getsize(part)
+            if offset != cur:
+                self.send_json(
+                    409, {"ok": False, "error": "offset incorrecto", "offset": cur}
+                )
+                return
+            if cur + len(body) > meta["size"]:
+                self.send_json(400, {"ok": False, "error": "datos de más"})
+                return
+            if len(body) == 0 and meta["size"] > 0:
+                self.send_json(200, {"ok": True, "id": uid, "offset": cur, "done": False})
+                return
+            with open(part, "ab") as f:
+                f.write(body)
+            new = cur + len(body)
+            if new < meta["size"]:
+                self.send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "id": uid,
+                        "offset": new,
+                        "done": False,
+                        "size": meta["size"],
+                    },
+                )
+                return
+            # ---- completar ----
+            final_name = sanitize(meta.get("name"))
+            try:
+                dest = unique_path(final_name)
+                try:
+                    os.replace(part, dest)
+                except OSError as ex:
+                    if ex.errno != errno.EXDEV:
+                        raise
+                    # /data y /destino son montajes distintos aunque compartan disco
+                    shutil.move(part, dest)
+            except OSError as e:
+                log(f"finalize error {uid[:8]}: {e}")
+                self.send_json(500, {"ok": False, "error": "no se pudo guardar el archivo"})
+                return
+            try:
+                os.remove(meta_path)
+            except OSError:
+                pass
+            with LOCK:
+                LOCKS.pop(uid, None)
+            rec = {
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "name": os.path.basename(dest),
+                "size": new,
+                "id": uid,
+                "ip": meta.get("ip", self.client_ip()),
+            }
+            try:
+                with open(LOG, "a") as f:
+                    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            except OSError:
+                pass
+            log(f"completo {uid[:8]} -> {os.path.basename(dest)} ({human(new)})")
+            notify(
+                "\U0001f4e5 Subida completada en Easy file share\n"
+                f"{os.path.basename(dest)}\n{human(new)} \u00b7 {meta.get('ip', '')}"
+            )
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "id": uid,
+                    "offset": new,
+                    "done": True,
+                    "size": new,
+                    "filename": os.path.basename(dest),
+                },
+            )
+
+    # ---------- DELETE ----------
+    def do_DELETE(self):
+        if not self.require_auth():
+            return
+        path = urllib.parse.urlparse(self.path).path
+        m = re.fullmatch(r"/api/upload/([0-9a-f]{24})", path)
+        if not m:
+            self.send_json(404, {"ok": False, "error": "no existe"})
+            return
+        uid = m.group(1)
+        with upload_lock(uid):
+            for p in (
+                os.path.join(TMP, uid + ".part"),
+                os.path.join(META, uid + ".json"),
+            ):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+        self.send_json(200, {"ok": True})
+
+
+def main():
+    for d in (DATA, TMP, META, DEST):
+        os.makedirs(d, exist_ok=True)
+    if not USER or not PASS:
+        log("ERROR: faltan BUZON_USER / BUZON_PASS")
+        sys.exit(2)
+    log(
+        f"escuchando en :{PORT} subidas={DEST} compartir={SHARE} "
+        f"libre={human(free_bytes())} min_free={human(MIN_FREE)}"
+    )
+    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

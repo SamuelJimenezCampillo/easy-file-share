@@ -1,0 +1,61 @@
+# Easy file share
+
+Compartir archivos grandes con un amigo sin cuentas ni instalaciones: un contenedor con dos
+páginas, **subir** (reanudable, por trozos) y **descargar** (listado de una carpeta compartida).
+Se enciende solo cuando hay algo que compartir y avisa por Telegram cuando una subida o una
+descarga termina, así sabes cuándo apagarlo.
+
+![Portada](docs/portada.png)
+
+## Qué hace
+
+- **Subir**: arrastrar y soltar, trozos de 8 MB con reanudación exacta si se corta la conexión,
+  sin límite de tamaño (salvo la red de seguridad de espacio libre) y sin sobrescribir archivos.
+- **Descargar**: lista los archivos de una carpeta montada en solo lectura, con casillas para
+  elegir varios. Soporta reanudación por rangos HTTP (`Accept-Ranges`).
+- **Avisos**: mensaje de Telegram al terminar cada subida y cada descarga.
+- **Seguro por defecto**: Basic Auth obligatorio en todo salvo `/healthz`, límite de intentos por
+  IP, nombres saneados, descargas atrapadas dentro de la carpeta compartida, contenedor `read_only`
+  sin capacidades ni socket de Docker, escuchando solo en `127.0.0.1`.
+- **Sin dependencias**: Python de la biblioteca estándar y HTML/CSS/JS sin librerías.
+
+![Descargar](docs/descargar.png)
+
+## Uso
+
+```bash
+cp .env.example .env          # rellena credenciales y rutas
+cp docker-compose.example.yml docker-compose.yml
+docker compose up -d --build
+
+# encender / apagar a demanda
+docker compose up -d
+docker compose stop
+```
+
+- Dirección: la que apuntes al proxy inverso (`reverse-proxy.example.conf`).
+- Lo que se comparte para descargar se deja en la carpeta `SHARE_PATH` (se monta en solo lectura).
+- Lo que suben cae en `UPLOAD_PATH`.
+- Logs: `data/uploads.jsonl` y `data/downloads.jsonl` (hora, nombre, tamaño, IP).
+
+Al parar el contenedor, el proxy devuelve una página de "servicio desactivado" en vez de un error.
+Con `restart: unless-stopped`, un reinicio del servidor no lo vuelve a encender.
+
+## Qué pasa por dentro
+
+| Ruta | Qué hace |
+|---|---|
+| `GET /` | Portada con las dos opciones |
+| `GET /subir` · `GET /descargar` | Páginas de subida y descarga |
+| `POST /api/init` | Abre una subida (o devuelve el offset de una ya empezada con la misma huella) |
+| `PATCH /api/upload/<id>` + `X-Upload-Offset` | Añade un trozo; al completar, guarda con nombre único |
+| `GET /api/files` | Lista de archivos compartidos |
+| `GET /api/download?f=<ruta>` | Descarga (200 o 206 por rango) |
+| `GET /healthz` | Salud, sin autenticación |
+
+Los temporales van dentro de la carpeta de subidas (`.entrada-tmp`) para que el rename final no
+cruce sistemas de ficheros.
+
+## Licencia
+
+MIT

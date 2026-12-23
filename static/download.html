@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Descargar · Easy file share</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: radial-gradient(1200px 600px at 50% -10%, #1d2a44 0%, #0d1220 60%);
+    color: #e8edf7; display: flex; justify-content: center; padding: 26px 16px;
+  }
+  main { width: 100%; max-width: 720px; }
+  .back { display: inline-flex; align-items: center; gap: 6px; color: #93a1bd; text-decoration: none; font-size: 13px; margin-bottom: 16px; }
+  .back:hover { color: #e8edf7; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  p.sub { margin: 0 0 20px; color: #93a1bd; font-size: 14px; }
+  #list { list-style: none; padding: 0; margin: 0 0 16px; }
+  li.row {
+    display: flex; align-items: center; gap: 12px; background: #131b2e; border: 1px solid #26324d;
+    border-radius: 12px; padding: 13px 14px; margin-bottom: 8px; cursor: pointer;
+  }
+  li.row:hover { border-color: #3a4c70; }
+  li.row input { width: 18px; height: 18px; accent-color: #5b8cff; flex: 0 0 auto; }
+  .info { flex: 1; min-width: 0; }
+  .name { font-size: 14px; font-weight: 600; word-break: break-all; }
+  .meta { font-size: 12px; color: #8b98b3; margin-top: 2px; }
+  .empty { color: #93a1bd; font-size: 14px; background: #131b2e; border: 1px solid #26324d; border-radius: 12px; padding: 18px; }
+  .actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  button {
+    font: inherit; font-size: 14px; font-weight: 600; color: #0d1220; background: #5b8cff; border: 0;
+    border-radius: 10px; padding: 11px 18px; cursor: pointer;
+  }
+  button:hover { background: #7fa6ff; }
+  button:disabled { background: #2b3a5c; color: #7f8ca6; cursor: default; }
+  button.ghost { background: transparent; color: #93a1bd; border: 1px solid #26324d; font-weight: 500; }
+  button.ghost:hover { color: #e8edf7; border-color: #3a4c70; background: transparent; }
+  .note { font-size: 12px; color: #7f8ca6; margin-top: 14px; line-height: 1.5; }
+</style>
+</head>
+<body>
+<main>
+  <a class="back" href="/">← Volver</a>
+  <h1>Descargar</h1>
+  <p class="sub">Selecciona los archivos que quieres bajar. Se guardarán en tu carpeta de descargas.</p>
+
+  <ul id="list"></ul>
+  <div class="actions">
+    <button id="all" class="ghost" type="button">Seleccionar todo</button>
+    <button id="go" type="button" disabled>Descargar seleccionados</button>
+  </div>
+  <p class="note">Si el navegador pregunta si permites varias descargas, acepta.
+    Los archivos grandes se descargan directamente desde el NAS.</p>
+</main>
+<script>
+const list = document.getElementById('list');
+const go = document.getElementById('go');
+const all = document.getElementById('all');
+let files = [];
+
+function fmt(b) {
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return b.toFixed(b < 10 && i > 0 ? 2 : 1) + ' ' + u[i];
+}
+function fmtDate(ts) {
+  const d = new Date(ts * 1000);
+  return d.toLocaleDateString('es-ES', { year: 'numeric', month: 'short', day: 'numeric' }) +
+    ' ' + d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+}
+function selected() {
+  return [...document.querySelectorAll('input.pick:checked')].map(i => i.value);
+}
+function refresh() {
+  const n = selected().length;
+  go.disabled = n === 0;
+  go.textContent = n ? 'Descargar seleccionados (' + n + ')' : 'Descargar seleccionados';
+}
+
+async function load() {
+  let r;
+  try {
+    r = await fetch('/api/files', { credentials: 'same-origin' });
+  } catch (e) {
+    list.innerHTML = '<li class="empty">Sin conexión con el servidor.</li>';
+    return;
+  }
+  if (r.status === 401) { location.reload(); return; }
+  const j = await r.json();
+  files = j.files || [];
+  if (!files.length) {
+    list.innerHTML = '<li class="empty">Todavía no hay archivos compartidos.</li>';
+    return;
+  }
+  list.innerHTML = '';
+  for (const f of files) {
+    const li = document.createElement('li');
+    li.className = 'row';
+    li.innerHTML = '<input class="pick" type="checkbox"><div class="info"><div class="name"></div>' +
+      '<div class="meta"></div></div>';
+    const cb = li.querySelector('.pick');
+    cb.value = f.path;
+    cb.addEventListener('change', refresh);
+    li.querySelector('.name').textContent = f.name;
+    li.querySelector('.meta').textContent = fmt(f.size) + ' · ' + fmtDate(f.mtime);
+    li.addEventListener('click', e => {
+      if (e.target !== cb) { cb.checked = !cb.checked; refresh(); }
+    });
+    list.appendChild(li);
+  }
+  refresh();
+}
+
+all.addEventListener('click', () => {
+  const boxes = [...document.querySelectorAll('input.pick')];
+  const todo = boxes.some(b => !b.checked);
+  boxes.forEach(b => { b.checked = todo; });
+  all.textContent = todo ? 'Quitar selección' : 'Seleccionar todo';
+  refresh();
+});
+
+go.addEventListener('click', () => {
+  const picks = selected();
+  picks.forEach((path, i) => {
+    setTimeout(() => {
+      const a = document.createElement('a');
+      a.href = '/api/download?f=' + encodeURIComponent(path);
+      a.download = '';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }, i * 500);
+  });
+});
+
+load();
+</script>
+</body>
+</html>

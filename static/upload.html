@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Subir · Easy file share</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: radial-gradient(1200px 600px at 50% -10%, #1d2a44 0%, #0d1220 60%);
+    color: #e8edf7; display: flex; justify-content: center; padding: 28px 16px;
+  }
+  main { width: 100%; max-width: 680px; }
+  .back { display: inline-flex; align-items: center; gap: 6px; color: #93a1bd; text-decoration: none; font-size: 13px; margin-bottom: 16px; }
+  .back:hover { color: #e8edf7; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  p.sub { margin: 0 0 22px; color: #93a1bd; font-size: 14px; }
+  #drop {
+    border: 2px dashed #3a4c70; border-radius: 16px; padding: 40px 20px; text-align: center;
+    background: rgba(255,255,255,.02); transition: .15s; cursor: pointer;
+  }
+  #drop:hover, #drop.over { border-color: #5b8cff; background: rgba(91,140,255,.08); }
+  #drop .icon { display: block; margin: 0 auto 8px; color: #7fa6ff; }
+  #drop strong { display: block; font-size: 16px; margin-bottom: 4px; }
+  #drop span { color: #93a1bd; font-size: 13px; }
+  #files { list-style: none; padding: 0; margin: 18px 0 0; }
+  .item { background: #131b2e; border: 1px solid #26324d; border-radius: 12px; padding: 14px 16px; margin-bottom: 10px; }
+  .row { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+  .name { font-size: 14px; font-weight: 600; word-break: break-all; }
+  .pct { font-size: 13px; color: #93a1bd; white-space: nowrap; }
+  .bar { height: 6px; background: #22304a; border-radius: 999px; overflow: hidden; margin: 10px 0 8px; }
+  .bar > div { height: 100%; width: 0; background: linear-gradient(90deg,#5b8cff,#7de3c2); transition: width .2s; }
+  .meta { font-size: 12px; color: #8b98b3; }
+  .item.done { border-color: #2c6b52; }
+  .item.done .bar > div { background: #3ecf8e; }
+  .item.err { border-color: #7a3340; }
+  .item.err .meta { color: #ff8f9c; }
+  .hint { margin-top: 18px; font-size: 12px; color: #7f8ca6; line-height: 1.5; }
+</style>
+</head>
+<body>
+<main>
+  <a class="back" href="/">← Volver</a>
+  <h1>Subir</h1>
+  <p class="sub">Arrastra el archivo aquí o pulsa para elegirlo. No se publica en nada: solo se guarda en el NAS.</p>
+
+  <div id="drop">
+    <svg class="icon" viewBox="0 0 24 24" width="38" height="38" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+    <strong>Arrastra tu archivo</strong>
+    <span>o pulsa para buscarlo · sin límite de tamaño</span>
+    <input id="file" type="file" hidden>
+  </div>
+
+  <ul id="files"></ul>
+
+  <p class="hint">
+    Puedes subir películas o series de varios GB. Si se corta la conexión, vuelve a elegir el mismo
+    archivo y continúa donde iba. Mantén esta pestaña abierta hasta que termine.
+  </p>
+</main>
+<script>
+const CHUNK = 8 * 1024 * 1024;
+const drop = document.getElementById('drop');
+const input = document.getElementById('file');
+const list = document.getElementById('files');
+
+function fmt(b) {
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return b.toFixed(b < 10 && i > 0 ? 2 : 1) + ' ' + u[i];
+}
+function fmtTime(s) {
+  if (!isFinite(s) || s < 0) return '—';
+  if (s < 60) return Math.ceil(s) + ' s';
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + ' min';
+  return Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function api(path, opts) {
+  let r;
+  try {
+    r = await fetch(path, Object.assign({ credentials: 'same-origin' }, opts || {}));
+  } catch (e) {
+    throw new Error('Sin conexión con el NAS');
+  }
+  if (r.status === 401) throw new Error('Pide usuario y contraseña: recarga la página');
+  let j = null;
+  try { j = await r.json(); } catch (e) {}
+  if (!r.ok) {
+    const err = new Error((j && j.error) || ('Error ' + r.status));
+    err.status = r.status;
+    throw err;
+  }
+  return j;
+}
+
+function addItem(file) {
+  const li = document.createElement('li');
+  li.className = 'item';
+  li.innerHTML = `
+    <div class="row"><span class="name"></span><span class="pct">0 %</span></div>
+    <div class="bar"><div></div></div>
+    <div class="meta"></div>`;
+  li.querySelector('.name').textContent = file.name;
+  list.appendChild(li);
+  const it = {
+    file, li,
+    pct: li.querySelector('.pct'), bar: li.querySelector('.bar > div'),
+    meta: li.querySelector('.meta')
+  };
+  upload(it).catch(err => fail(it, err));
+  return it;
+}
+
+function setProgress(it, done) {
+  const pct = it.file.size ? Math.min(100, done / it.file.size * 100) : 100;
+  it.pct.textContent = pct.toFixed(0) + ' %';
+  it.bar.style.width = pct + '%';
+  return pct;
+}
+
+function fail(it, err) {
+  it.li.classList.add('err');
+  it.meta.textContent = 'Error: ' + err.message + ' — vuelve a elegir el archivo para continuar';
+}
+
+function sendChunk(id, blob, offset, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PATCH', '/api/upload/' + id);
+    xhr.setRequestHeader('X-Upload-Offset', String(offset));
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    let last = 0;
+    xhr.upload.onprogress = e => { onProgress(e.loaded); last = e.loaded; };
+    xhr.onload = () => {
+      let j = null;
+      try { j = JSON.parse(xhr.responseText); } catch (e) {}
+      if (xhr.status === 200 && j) return resolve(j);
+      if (xhr.status === 409 && j && typeof j.offset === 'number') return resolve(j);
+      reject(new Error((j && j.error) || ('Error ' + xhr.status)));
+    };
+    xhr.onerror = () => reject(new Error('conexión cortada'));
+    xhr.ontimeout = () => reject(new Error('tiempo agotado'));
+    xhr.upload.onload = () => onProgress(last);
+    xhr.send(blob);
+  });
+}
+
+async function upload(it) {
+  const file = it.file;
+  it.meta.textContent = 'Preparando…';
+  const fp = file.name + '|' + file.size + '|' + file.lastModified;
+  const init = await api('/api/init', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: file.name, size: file.size, fingerprint: fp })
+  });
+  let offset = init.offset;
+  const id = init.id;
+  if (offset > 0) it.meta.textContent = 'Reanudando desde ' + fmt(offset) + '…';
+  let speed = 0, lastT = performance.now(), lastBytes = offset;
+
+  while (offset < file.size) {
+    const end = Math.min(offset + CHUNK, file.size);
+    const blob = file.slice(offset, end);
+    let res = null, attempt = 0;
+    while (!res) {
+      try {
+        res = await sendChunk(id, blob, offset, loaded => {
+          const now = performance.now();
+          const dt = (now - lastT) / 1000;
+          if (dt > 0.4) {
+            speed = (offset + loaded - lastBytes) / dt;
+            lastT = now; lastBytes = offset + loaded;
+          }
+          setProgress(it, offset + loaded);
+          it.meta.textContent = fmt(offset + loaded) + ' / ' + fmt(file.size) +
+            (speed > 0 ? ' · ' + fmt(speed) + '/s · faltan ' + fmtTime((file.size - offset - loaded) / speed) : '');
+        });
+      } catch (e) {
+        attempt++;
+        if (attempt > 8) throw e;
+        it.meta.textContent = e.message + ' — reintentando (' + attempt + ')…';
+        await sleep(1500 * attempt);
+      }
+    }
+    offset = res.offset;
+    setProgress(it, offset);
+    if (res.done) {
+      it.li.classList.add('done');
+      it.pct.textContent = '100 %';
+      it.bar.style.width = '100%';
+      it.meta.textContent = 'Listo: ' + res.filename + ' (' + fmt(res.size) + ')';
+      return;
+    }
+  }
+}
+input.addEventListener('change', () => {
+  for (const f of input.files) addItem(f);
+  input.value = '';
+});
+drop.addEventListener('click', () => input.click());
+['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => {
+  e.preventDefault(); drop.classList.add('over');
+}));
+['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => {
+  e.preventDefault(); drop.classList.remove('over');
+}));
+drop.addEventListener('drop', e => {
+  for (const f of e.dataTransfer.files) addItem(f);
+});
+window.addEventListener('beforeunload', e => {
+  if (document.querySelectorAll('.item:not(.done)').length) {
+    e.preventDefault(); e.returnValue = '';
+  }
+});
+</script>
+</body>
+</html>

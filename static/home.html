@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Easy file share</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: radial-gradient(1200px 700px at 50% -10%, #1d2a44 0%, #0d1220 60%);
+    color: #e8edf7; display: flex; justify-content: center; align-items: center; padding: 28px 16px;
+  }
+  main { width: 100%; max-width: 760px; }
+  h1 { font-size: 28px; margin: 0 0 6px; letter-spacing: -.01em; }
+  p.sub { margin: 0 0 26px; color: #93a1bd; font-size: 14px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 560px) { .grid { grid-template-columns: 1fr; } }
+  a.card {
+    display: block; text-decoration: none; color: inherit; background: #131b2e;
+    border: 1px solid #26324d; border-radius: 16px; padding: 26px 20px; transition: .15s;
+  }
+  a.card:hover { border-color: #5b8cff; background: #16203a; transform: translateY(-1px); }
+  a.card svg { color: #7fa6ff; margin-bottom: 10px; }
+  a.card strong { display: block; font-size: 17px; margin-bottom: 4px; }
+  a.card span { color: #93a1bd; font-size: 13px; line-height: 1.45; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Easy file share</h1>
+  <p class="sub">Compartir archivos grandes sin cuentas ni instalaciones.</p>
+  <div class="grid">
+    <a class="card" href="/subir">
+      <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+      <strong>Subir</strong>
+      <span>Manda un archivo al NAS. Hasta varios GB, con reanudación si se corta.</span>
+    </a>
+    <a class="card" href="/descargar">
+      <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12"/><path d="m7 11 5 5 5-5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+      <strong>Descargar</strong>
+      <span>Elige los archivos que quieres bajar de la carpeta compartida.</span>
+    </a>
+  </div>
+</main>
+</body>
+</html>
