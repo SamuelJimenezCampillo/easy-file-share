@@ -15,6 +15,7 @@ import signal
 import sys
 import traceback
 import threading
+import unicodedata
 import time
 import urllib.parse
 import urllib.request
@@ -51,12 +52,21 @@ AUTH_FAILS = {}
 DL = {}
 # caché que nginx está delante: solo entonces se cree X-Forwarded-For / X-Forwarded-Proto
 TRUST_PROXY = os.environ.get("TRUST_PROXY", "0").strip().lower() in ("1", "true", "yes")
-# ¿se acepta Authorization: Basic (útil para scripts) además de la cookie de sesión?
+# ¿se acepta autenticación HTTP Basic (útil para scripts) además de la cookie de sesión?
 WEB_BASIC_AUTH = os.environ.get("WEB_BASIC_AUTH", "1").strip().lower() in ("1", "true", "yes")
 SESSION_IO_LOCK = threading.Lock()
 FINAL_LOCK = threading.Lock()
-# bytes prometidos por subidas en curso (para reservar espacio en disco de verdad)
+LOG_LOCK = threading.Lock()
+# bytes prometidos por subidas en curso: uid -> [bytes, ts de la última actividad]
 RESERVED = {}
+RESERVE_TTL = 1800  # una reserva sin actividad caduca a los 30 min
+MAX_CONNS = int(os.environ.get("MAX_CONNS", "64"))
+CONN_SEM = threading.BoundedSemaphore(MAX_CONNS)
+RESERVED_NAMES = {
+    "CON", "PRN", "AUX", "NUL", "CLOCK$", "CONIN$", "CONOUT$",
+    *{f"COM{i}" for i in range(1, 10)},
+    *{f"LPT{i}" for i in range(1, 10)},
+}
 STOPPING = threading.Event()
 ACTIVE = [0]
 ACTIVE_LOCK = threading.Lock()
@@ -93,12 +103,19 @@ def load_sessions():
 
 def _write_json_600(path, obj):
     """Escribe JSON con permisos 0600 desde el primer momento (sin ventana 644)."""
-    tmp = path + ".tmp"
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(obj, f)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(obj, f)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def save_sessions():
@@ -108,7 +125,8 @@ def save_sessions():
             for k in [k for k, v in SESSIONS.items() if v < now]:
                 SESSIONS.pop(k, None)
             snap = dict(SESSIONS)
-        _write_json_600(SESSION_FILE, snap)
+        with SESSION_IO_LOCK:
+            _write_json_600(SESSION_FILE, snap)
     except OSError as e:
         log(f"no se pudo guardar sesiones: {e}")
 
@@ -127,6 +145,33 @@ def release_upload(uid):
     """Suelta el espacio reservado por una subida (fin, cancelación o caducidad)."""
     with LOCK:
         RESERVED.pop(uid, None)
+
+
+def reserved_bytes():
+    """Bytes prometidos ahora mismo; las reservas inactivas caducan (llamar con LOCK)."""
+    now = time.time()
+    for k in [k for k, v in RESERVED.items() if now - v[1] > RESERVE_TTL]:
+        RESERVED.pop(k, None)
+    return sum(v[0] for v in RESERVED.values())
+
+
+def touch_upload(uid):
+    """Renueva la reserva de una subida que sigue recibiendo datos."""
+    with LOCK:
+        ent = RESERVED.get(uid)
+        if ent:
+            ent[1] = time.time()
+
+
+def append_jsonl(path, rec, lock):
+    """Añade una línea JSONL con permisos 0600 y serializado (no mezcla escrituras)."""
+    try:
+        with lock:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "a") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
 
 
 def scr(msg):
@@ -167,14 +212,19 @@ def upload_lock(uid):
 
 
 def free_bytes():
-    st = os.statvfs(DATA)
+    st = os.statvfs(DEST)
     return st.f_bavail * st.f_frsize
 
 
 def sanitize(name):
     name = (name or "").replace("\\", "/").split("/")[-1]
-    name = "".join(c for c in name if ord(c) >= 32 and c != "\x7f")
+    name = "".join(
+        c for c in name if ord(c) >= 32 and c != "\x7f" and unicodedata.category(c) != "Cf"
+    )
     name = re.sub(r'[<>:"|?*]', "_", name).strip().strip(".")
+    base, ext = os.path.splitext(name)
+    if base.upper() in RESERVED_NAMES:
+        name = "_" + name
     if not name:
         name = "archivo"
     if len(name.encode("utf-8", "ignore")) > 200:
@@ -269,8 +319,10 @@ def wipe_partials():
     try:
         for fn in os.listdir(TMP):
             if fn.endswith(".part"):
+                uid = fn[:-5]
                 try:
-                    os.remove(os.path.join(TMP, fn))
+                    with upload_lock(uid):
+                        os.remove(os.path.join(TMP, fn))
                     n += 1
                 except OSError:
                     pass
@@ -465,12 +517,10 @@ def _cfg_read():
 
 
 def _cfg_write(k, v):
-    d = _cfg_read()
-    d[k] = v
-    tmp = CONFIG_PATH + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(d, f)
-    os.replace(tmp, CONFIG_PATH)
+    with SESSION_IO_LOCK:
+        d = _cfg_read()
+        d[k] = v
+        _write_json_600(CONFIG_PATH, d)
 
 
 def wipe_setting():
@@ -772,6 +822,30 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = True
     request_queue_size = 64
 
+    def process_request(self, request, client_address):
+        # tope de conexiones simultáneas: más allá, 503 y a casa (evita miles de hilos)
+        if not CONN_SEM.acquire(blocking=False):
+            try:
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n"
+                    b"Connection: close\r\n\r\n"
+                )
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            CONN_SEM.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            CONN_SEM.release()
+
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "easyfileshare"
@@ -783,6 +857,20 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
+    def setup(self):
+        self._body_read = False
+        super().setup()
+
+    def _close_if_body_pending(self):
+        """Si respondemos sin haber leído el cuerpo, cerramos: si no, la siguiente
+        petición de la conexión se leería dentro de los bytes sobrantes."""
+        if self._body_read:
+            return
+        if self.headers.get("Content-Length") not in (None, "0") or self.headers.get(
+            "Transfer-Encoding"
+        ):
+            self.close_connection = True
+
     def sec_headers(self):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
@@ -790,11 +878,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header(
             "Content-Security-Policy",
             "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
-            "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'",
+            "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
+            "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
         )
 
     def send_json(self, code, obj):
         body = json.dumps(obj).encode()
+        self._close_if_body_pending()
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -806,6 +896,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_text(self, code, text, ctype="text/plain; charset=utf-8"):
         body = text.encode()
+        self._close_if_body_pending()
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -834,7 +925,8 @@ class Handler(BaseHTTPRequestHandler):
         """IP real solo si hay un proxy de confianza delante; si no, la del socket."""
         fwd = self.headers.get("X-Forwarded-For", "")
         if TRUST_PROXY and fwd:
-            return fwd.split(",")[0].strip() or self.peer_ip()
+            # nginx añade la IP que ve al final; usar la última manda sobre lo que invente el cliente
+            return fwd.split(",")[-1].strip() or self.peer_ip()
         return self.peer_ip()
 
     def is_https(self):
@@ -856,12 +948,15 @@ class Handler(BaseHTTPRequestHandler):
                 return False
         return True
 
-    def session_key(self):
-        tok = self.cookie_session()
-        base = ("tok:" + tok) if tok else "basic"
-        return hashlib.sha256(base.encode("utf-8")).hexdigest()[:16]
+    def owner_key(self):
+        """Identidad estable para reanudar: la de las credenciales, no la sesión.
+        Permite reanudar desde otro navegador o tras volver a entrar, y al cambiar
+        la contraseña las subidas viejas dejan de poder reanudarse."""
+        raw = "own:" + CREDS["user"] + ":" + CREDS["password"]
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
     def redirect(self, loc):
+        self._close_if_body_pending()
         self.send_response(303)
         self.send_header("Location", loc)
         self.send_header("Content-Length", "0")
@@ -894,7 +989,7 @@ class Handler(BaseHTTPRequestHandler):
             return token
 
     def cred_check(self, u, p):
-        ip = self.peer_ip()
+        ip = self.client_ip()
         now = time.time()
         with LOCK:
             if len(AUTH_FAILS) > 1000:
@@ -956,6 +1051,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             n = 0
         raw = self.rfile.read(min(max(n, 0), 4096)).decode("utf-8", "ignore")
+        self._body_read = 0 <= n <= 4096
         qs = urllib.parse.parse_qs(raw)
         u = (qs.get("user") or [""])[0]
         pw = (qs.get("pass") or [""])[0]
@@ -1004,8 +1100,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
             return None
         try:
-            return json.loads(self.rfile.read(n))
+            out = json.loads(self.rfile.read(n))
+            self._body_read = True
+            return out
         except Exception:  # noqa: BLE001
+            self.close_connection = True
             return None
 
     # ---------- GET ----------
@@ -1026,6 +1125,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_page("login.html")
             return
         if path == "/logout":
+            if not self.same_origin():
+                self.send_text(403, "origen no permitido")
+                return
             token = self.cookie_token()
             if token:
                 with LOCK:
@@ -1146,6 +1248,10 @@ class Handler(BaseHTTPRequestHandler):
         self.track_download(rel, size, sent, ip, partial)
 
     def track_download(self, rel, size, sent, ip, partial):
+        # solo cuenta la descarga completa de una vez: los trozos por Range
+        # (vídeo, reanudaciones) no deben sumarse como si fuera una descarga entera
+        if partial:
+            return
         now = time.time()
         notify_now = False
         with LOCK:
@@ -1172,8 +1278,7 @@ class Handler(BaseHTTPRequestHandler):
         }
         log(f"descarga completa {rel} ({human(size)}) ip={ip}")
         try:
-            with open(DLOG, "a") as f:
-                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            append_jsonl(DLOG, rec, LOG_LOCK)
         except OSError:
             pass
         notify(
@@ -1191,9 +1296,8 @@ class Handler(BaseHTTPRequestHandler):
             tb = traceback.format_exc()
             log("ERROR no controlado:\n" + tb)
             if notify_error_allowed():
-                notify(
-                    "\U0001f41e Error interno en Easy file share (esto es un bug)\n" + tb[-1200:]
-                )
+                # el traceback se queda en el log; a Telegram solo un aviso sin datos internos
+                notify("\U0001f41e Error interno en Easy file share; hay un traceback en los logs")
             try:
                 self.send_json(500, {"ok": False, "error": "error interno"})
             except Exception:  # noqa: BLE001
@@ -1244,7 +1348,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         cleanup_orphans()
         cleanup_partials()
-        sess = self.session_key()
+        sess = self.owner_key()
         # ¿reanudar una subida previa con la misma huella? (sin el lock global: es E/S)
         resume = None
         try:
@@ -1280,29 +1384,30 @@ class Handler(BaseHTTPRequestHandler):
         uid = secrets.token_hex(12)
         with LOCK:
             # se descuenta también lo prometido por las otras subidas en curso
-            sin_sitio = free_bytes() - size - sum(RESERVED.values()) < MIN_FREE
+            # (las reservas inactivas caducan: ver reserved_bytes)
+            sin_sitio = free_bytes() - size - reserved_bytes() < MIN_FREE
+            if not sin_sitio:
+                os.makedirs(TMP, exist_ok=True)
+                os.makedirs(META, exist_ok=True)
+                RESERVED[uid] = [size, time.time()]
+                with open(os.path.join(META, uid + ".json"), "w") as f:
+                    json.dump(
+                        {
+                            "name": sanitize(name),
+                            "size": size,
+                            "fingerprint": fp,
+                            "sess": sess,
+                            "ip": self.client_ip(),
+                            "ts": int(time.time()),
+                        },
+                        f,
+                    )
+                open(os.path.join(TMP, uid + ".part"), "wb").close()
         if sin_sitio:
             self.send_json(
                 507, {"ok": False, "error": "no hay espacio suficiente en el NAS ahora mismo"}
             )
             return
-        with LOCK:
-            os.makedirs(TMP, exist_ok=True)
-            os.makedirs(META, exist_ok=True)
-            RESERVED[uid] = size
-            with open(os.path.join(META, uid + ".json"), "w") as f:
-                json.dump(
-                    {
-                        "name": sanitize(name),
-                        "size": size,
-                        "fingerprint": fp,
-                        "sess": sess,
-                        "ip": self.client_ip(),
-                        "ts": int(time.time()),
-                    },
-                    f,
-                )
-            open(os.path.join(TMP, uid + ".part"), "wb").close()
         log(f"init {uid[:8]} name={sanitize(name)!r} size={size} ip={self.client_ip()}")
         self.send_json(200, {"ok": True, "id": uid, "offset": 0, "name": sanitize(name)})
 
@@ -1452,6 +1557,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.close_connection = True
                     self.send_json(400, {"ok": False, "error": "trozo incompleto"})
                     return
+                self._body_read = True
+                touch_upload(uid)
                 new = cur + written
                 if new < meta["size"]:
                     self.send_json(
@@ -1496,8 +1603,7 @@ class Handler(BaseHTTPRequestHandler):
                 "ip": meta.get("ip", self.client_ip()),
             }
             try:
-                with open(LOG, "a") as f:
-                    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                append_jsonl(LOG, rec, LOG_LOCK)
             except OSError:
                 pass
             log(f"completo {uid[:8]} -> {os.path.basename(dest)} ({human(new)})")
@@ -1524,8 +1630,8 @@ def main():
     load_sessions()
     if WEB_BASIC_AUTH:
         log(
-            "aviso: acepta Authorization: Basic (WEB_BASIC_AUTH=1); "
-            "pon WEB_BASIC_AUTH=0 para desactivarlo"
+            "aviso: se acepta autenticacion HTTP Basic; "
+            "WEB_BASIC_AUTH=0 la desactiva"
         )
     log(
         f"escuchando en :{PORT} subidas={DEST} compartir={SHARE} "

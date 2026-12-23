@@ -28,7 +28,7 @@ descarga termina, así sabes cuándo apagarlo.
   Basic Auth para scripts.
 - **Seguro por defecto**: todo protegido salvo `/healthz` y `/login`, límite de intentos por
   IP, nombres saneados, descargas atrapadas dentro de la carpeta compartida, contenedor `read_only`
-  sin capacidades ni socket de Docker, escuchando solo en `127.0.0.1`.
+  sin capacidades ni socket de Docker, publicado solo en `127.0.0.1`.
 - **Sin dependencias**: Python de la biblioteca estándar y HTML/CSS/JS sin librerías.
 
 ![Login](docs/login.png)
