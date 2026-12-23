@@ -1,7 +1,7 @@
 services:
   easyfileshare:
     build: .
-    image: easy-file-share:1
+    image: easy-file-share:1.0
     container_name: easy-file-share
     restart: unless-stopped
     user: "${PUID}:${PGID}"
@@ -10,6 +10,9 @@ services:
       SHARE_DIR: /compartir
       TRUST_PROXY: "${TRUST_PROXY:-0}"
       WEB_BASIC_AUTH: "${WEB_BASIC_AUTH:-1}"
+      MAX_CONNS: "${MAX_CONNS:-64}"
+      MAX_CONNS_IP: "${MAX_CONNS_IP:-16}"
+      WIPE_PARTIALS_ON_STOP: "${WIPE_PARTIALS_ON_STOP:-1}"
     ports:
       - "127.0.0.1:8095:8080"
     volumes:

@@ -325,7 +325,7 @@ async function upload(it) {
   if (offset > 0) it.meta.textContent = 'Reanudando desde ' + fmt(offset) + '…';
   let speed = 0, lastT = performance.now(), lastBytes = offset;
 
-  while (offset < file.size) {
+  while (true) {
     while (it.paused && !it.cancelled) await sleep(250);
     if (it.cancelled) return;
     const end = Math.min(offset + CHUNK, file.size);
@@ -367,6 +367,11 @@ async function upload(it) {
       it.meta.textContent = 'Listo: ' + res.filename + ' (' + fmt(res.size) + ')';
       updateWarn();
       return;
+    }
+    if (offset >= file.size) {
+      // último trozo confirmado sin cerrar (p. ej. tamaño múltiplo del bloque):
+      // se manda un trozo vacío para que el servidor finalice
+      throw new Error('el servidor no confirmó el final de la subida');
     }
   }
 }

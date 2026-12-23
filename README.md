@@ -58,7 +58,10 @@ docker compose stop
 - `WEB_BASIC_AUTH=0` desactiva la autenticación básica HTTP (`Authorization: Basic`), que por
   defecto se acepta para scripts; la web con formulario y cookie sigue igual.
 - `MAX_CONNS=64` limita las conexiones atendidas a la vez; si se llena, las nuevas reciben un
-  `503` inmediato en vez de abrir más hilos.
+  `503` inmediato en vez de abrir más hilos. `MAX_CONNS_IP=16` es el cupo por IP, para que una
+  sola no acapare todas (cabeceras lentas incluidas; el socket tiene 30 s de espera).
+- Si `DATA_DIR` y `UPLOAD_PATH` están en sistemas de ficheros distintos, el movimiento final
+  copia en vez de renombrar; lo normal es que sean la misma carpeta montada.
 
 Al parar el contenedor, el proxy devuelve una página de "servicio desactivado" en vez de un error.
 Con `restart: unless-stopped`, un reinicio del servidor no lo vuelve a encender.
@@ -73,12 +76,17 @@ Con `restart: unless-stopped`, un reinicio del servidor no lo vuelve a encender.
 | `POST /api/init` | Abre una subida (o devuelve el offset de una ya empezada con la misma huella) |
 | `PATCH /api/upload/<id>` + `X-Upload-Offset` | Añade un trozo; al completar, guarda con nombre único |
 | `GET /api/files` | Lista de archivos compartidos |
-| `GET /api/download?f=<ruta>` | Descarga (200 o 206 por rango) |
+| `GET /api/upload/<id>` | Offset actual de una subida (reanudar tras recargar) |
+| `DELETE /api/file?name=<nombre>` | Borra una subida terminada (nunca si está en curso) |
+| `GET /api/download?f=<ruta>` | Descarga (200 o 206 por rango; un solo rango, multi se sirve entero) |
+| `PATCH /api/upload/<id>` | Ver arriba |
 | `GET /healthz` | Salud, sin autenticación |
 | `HEAD` en cualquier ruta | Como `GET` pero sin cuerpo |
 
 Las sesiones se guardan en `data/sessions.json` (600) para que un reinicio del contenedor no
-cierre la sesión a quien ya entró; caducan tras 30 días completos aunque se sigan usando. Las
+cierre la sesión a quien ya entró; caducan tras 30 días completos aunque se sigan usando y van
+atadas a la huella de las credenciales: si cambian, las guardadas dejan de valer (además de
+borrarse de memoria). Las
 credenciales viven en `data/creds.json` (600) en claro a propósito: el bot las muestra con
 `/credenciales` y la autenticación básica necesita compararlas, así que ese fichero (y sus
 copias) debe tratarse como un secreto.

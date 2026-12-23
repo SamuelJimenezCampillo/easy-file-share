@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import html
 import json
+import math
 import os
 import re
 import secrets
@@ -23,6 +24,7 @@ import urllib.request
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+VERSION = "1.0"
 PORT = int(os.environ.get("PORT", "8080"))
 DEST = os.environ.get("DEST_DIR", "/destino")
 DATA = os.environ.get("DATA_DIR", "/data")
@@ -65,11 +67,19 @@ RESERVE_TTL = 1800  # una reserva sin actividad caduca a los 30 min
 RESUME_IDX = {}
 MAX_CONNS = int(os.environ.get("MAX_CONNS", "64"))
 CONN_SEM = threading.BoundedSemaphore(MAX_CONNS)
+# tope por IP: 64 sockets abiertos por cualquiera no deben tumbar el servicio (slowloris)
+MAX_CONNS_IP = int(os.environ.get("MAX_CONNS_IP", "16"))
+CONN_IP = {}
 RESERVED_NAMES = {
     "CON", "PRN", "AUX", "NUL", "CLOCK$", "CONIN$", "CONOUT$",
     *{f"COM{i}" for i in range(1, 10)},
     *{f"LPT{i}" for i in range(1, 10)},
 }
+
+
+def is_reserved_name(name):
+    """Mismo criterio en toda la app: 'CON', 'con.txt', 'COM7.log', 'NUL .x'..."""
+    return name.split(".")[0].strip().upper() in RESERVED_NAMES
 STOPPING = threading.Event()
 ACTIVE = [0]
 ACTIVE_LOCK = threading.Lock()
@@ -95,18 +105,56 @@ USER_RE = re.compile(r"^[A-Za-z0-9._-]{3,32}$")
 SESSION_MAX = 30 * 86400  # caducidad absoluta: ni renovando dura más de 30 días
 
 
+def cred_tag():
+    """Huella corta de las credenciales: las sesiones guardadas con otra no valen."""
+    raw = "own:" + CREDS["user"] + ":" + CREDS["password"]
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
 def load_sessions():
+    """Carga sessions.json validando entrada a entrada; una corrupta no tira las demás.
+    Devuelve True si hizo falta migrar el formato (float o sin huella de credenciales)."""
+    migrado = False
     try:
         with open(SESSION_FILE) as f:
             d = json.load(f)
-        now = time.time()
-        for k, v in d.items():
-            if isinstance(v, (int, float)):
-                v = [v, now + SESSION_TTL]
-            if isinstance(v, list) and len(v) == 2 and v[0] > now and v[1] > now:
-                SESSIONS[k] = v
-    except Exception:  # noqa: BLE001
-        pass
+    except (OSError, ValueError):
+        return migrado
+    if not isinstance(d, dict):
+        return migrado
+    if "sessions" in d and "cred" in d:
+        if d.get("cred") != cred_tag():
+            log("sesiones guardadas con otras credenciales: se descartan")
+            return migrado
+        d = d.get("sessions")
+        if not isinstance(d, dict):
+            return migrado
+    else:
+        migrado = True  # formato antiguo (dict suelto, sin huella de credenciales)
+    now = time.time()
+    malas = 0
+    for k, v in d.items():
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            # el float antiguo era la caducidad absoluta: se respeta tal cual, no se alarga
+            v = [v, v]
+            migrado = True
+        try:
+            ok = (
+                isinstance(v, (list, tuple))
+                and len(v) == 2
+                and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in v)
+                and v[0] > now
+                and v[1] > now
+            )
+        except Exception:  # noqa: BLE001
+            ok = False
+        if ok:
+            SESSIONS[k] = [float(v[0]), float(v[1])]
+        else:
+            malas += 1
+    if malas:
+        log(f"sesiones: {malas} entrada(s) descartada(s) por inválidas")
+    return migrado
 
 
 def _write_json_600(path, obj):
@@ -127,14 +175,16 @@ def _write_json_600(path, obj):
 
 
 def save_sessions():
+    """La foto se toma dentro de SESSION_IO_LOCK: si no, un guardado viejo puede
+    reescribir el de un logout posterior y resucitar la sesión."""
     try:
-        now = time.time()
-        with LOCK:
-            for k in [k for k, v in SESSIONS.items() if v[0] < now or v[1] < now]:
-                SESSIONS.pop(k, None)
-            snap = dict(SESSIONS)
         with SESSION_IO_LOCK:
-            _write_json_600(SESSION_FILE, snap)
+            now = time.time()
+            with LOCK:
+                for k in [k for k, v in SESSIONS.items() if v[0] < now or v[1] < now]:
+                    SESSIONS.pop(k, None)
+                snap = dict(SESSIONS)
+            _write_json_600(SESSION_FILE, {"cred": cred_tag(), "sessions": snap})
     except OSError as e:
         log(f"no se pudo guardar sesiones: {e}")
 
@@ -193,9 +243,59 @@ def idx_rebuild():
             try:
                 with open(os.path.join(META, fn)) as f:
                     m = json.load(f)
-                RESUME_IDX[(m.get("sess"), m.get("fingerprint"), m.get("size"))] = fn[:-5]
+                if (
+                    not isinstance(m, dict)
+                    or not isinstance(m.get("sess"), str)
+                    or not isinstance(m.get("fingerprint"), str)
+                    or not isinstance(m.get("size"), int)
+                    or isinstance(m.get("size"), bool)
+                ):
+                    continue
+                RESUME_IDX[(m["sess"], m["fingerprint"], m["size"])] = fn[:-5]
             except Exception:  # noqa: BLE001
                 continue
+
+
+def fix_data_perms():
+    """Ficheros de datos de versiones anteriores pueden venir con permisos de mas: 0600."""
+    for name in (
+        "uploads.jsonl",
+        "downloads.jsonl",
+        "sessions.json",
+        "creds.json",
+        "config.json",
+        "secret.key",
+    ):
+        path = os.path.join(DATA, name)
+        try:
+            if os.path.isfile(path) and (os.stat(path).st_mode & 0o777) != 0o600:
+                os.chmod(path, 0o600)
+        except OSError:
+            pass
+
+
+def migrate_legacy_metas():
+    """Fichas anteriores a la ronda 2 (sin 'sess') pasan a ser del usuario actual:
+    así una subida a medias que sobrevivió a la actualización se puede reanudar."""
+    try:
+        names = [f for f in os.listdir(META) if f.endswith(".json")]
+    except OSError:
+        return
+    n = 0
+    for fn in names:
+        path = os.path.join(META, fn)
+        try:
+            with open(path) as f:
+                m = json.load(f)
+            if not isinstance(m, dict) or m.get("sess") or not m.get("fingerprint"):
+                continue
+            m["sess"] = cred_tag()
+            _write_json_600(path, m)
+            n += 1
+        except Exception:  # noqa: BLE001
+            continue
+    if n:
+        log(f"metadatos antiguos adoptados: {n}")
 
 
 def release_upload(uid):
@@ -280,8 +380,7 @@ def sanitize(name):
         c for c in name if ord(c) >= 32 and c != "\x7f" and unicodedata.category(c) != "Cf"
     )
     name = re.sub(r'[<>:"|?*]', "_", name).strip().strip(".")
-    base, ext = os.path.splitext(name)
-    if base.upper() in RESERVED_NAMES:
+    if is_reserved_name(name):
         name = "_" + name
     if not name:
         name = "archivo"
@@ -339,6 +438,11 @@ def cleanup_partials():
                 ts = float(json.load(f).get("ts", 0))
         except Exception:  # noqa: BLE001
             ts = 0
+        if not ts:
+            try:
+                ts = os.path.getmtime(mp)  # ficha corrupta: mejor su fecha que borrarla ya
+            except OSError:
+                ts = 0
         try:
             ts = max(ts, os.path.getmtime(pp))
         except OSError:
@@ -351,6 +455,11 @@ def cleanup_partials():
                         ts = float(json.load(f).get("ts", 0))
                 except Exception:  # noqa: BLE001
                     ts = 0
+                if not ts:
+                    try:
+                        ts = os.path.getmtime(mp)
+                    except OSError:
+                        ts = 0
                 try:
                     ts = max(ts, os.path.getmtime(pp))
                 except OSError:
@@ -371,37 +480,38 @@ def cleanup_partials():
 
 
 def wipe_partials():
-    """Borra TODAS las subidas a medias (parciales y fichas). Devuelve cuántas."""
+    """Borra subidas a medias (parcial y ficha juntos). Las que tengan un hilo
+    escribiendo no se tocan: su ficha se queda para que cleanup_partials las vea."""
     n = 0
+    uids = set()
     try:
         for fn in os.listdir(TMP):
             if fn.endswith(".part"):
-                uid = fn[:-5]
-                try:
-                    with upload_lock(uid, timeout=3) as got:
-                        if not got:
-                            # hay un hilo escribiendo ese parcial: mejor no tocarlo
-                            log(f"apagado: no se pudo borrar {uid[:8]} (subida activa)")
-                            continue
-                        os.remove(os.path.join(TMP, fn))
-                    n += 1
-                except OSError:
-                    pass
+                uids.add(fn[:-5])
     except OSError:
         pass
     try:
         for fn in os.listdir(META):
             if fn.endswith(".json"):
-                try:
-                    os.remove(os.path.join(META, fn))
-                except OSError:
-                    pass
+                uids.add(fn[:-5])
     except OSError:
         pass
-    with LOCK:
-        LOCKS.clear()
-        RESERVED.clear()
-        RESUME_IDX.clear()
+    for uid in uids:
+        try:
+            with upload_lock(uid, timeout=3) as got:
+                if not got:
+                    # hay un hilo escribiendo ese parcial: no se toca ni el parcial ni su ficha
+                    log(f"apagado: no se pudo borrar {uid[:8]} (subida activa)")
+                    continue
+                for path in (os.path.join(TMP, uid + ".part"), os.path.join(META, uid + ".json")):
+                    try:
+                        os.remove(path)
+                    except FileNotFoundError:
+                        pass
+                forget_upload(uid)
+            n += 1
+        except OSError:
+            pass
     return n
 
 
@@ -514,6 +624,7 @@ def change_creds(user=None, password=None):
     with LOCK:
         SESSIONS.clear()
         RESUME_IDX.clear()
+        RESERVED.clear()
     save_sessions()
     log(f"credenciales cambiadas: usuario={CREDS['user']} contraseña=(oculta) (sesiones cerradas)")
 
@@ -885,36 +996,64 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = True
     request_queue_size = 64
 
+    @staticmethod
+    def _reject(request):
+        try:
+            request.sendall(
+                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n"
+                b"Connection: close\r\n\r\n"
+            )
+        except OSError:
+            pass
+
+    @staticmethod
+    def _drop_ip(ip):
+        with CONNS_LOCK:
+            n = CONN_IP.get(ip, 0) - 1
+            if n > 0:
+                CONN_IP[ip] = n
+            else:
+                CONN_IP.pop(ip, None)
+
     def process_request(self, request, client_address):
+        ip = client_address[0] if client_address else "?"
+        with CONNS_LOCK:
+            if CONN_IP.get(ip, 0) >= MAX_CONNS_IP:
+                sobre = True  # esta IP ya tiene su cupo
+            else:
+                sobre = False
+                CONN_IP[ip] = CONN_IP.get(ip, 0) + 1
+        if sobre:
+            self._reject(request)
+            self.shutdown_request(request)
+            return
         # tope de conexiones simultáneas: más allá, 503 y a casa (evita miles de hilos)
         if not CONN_SEM.acquire(blocking=False):
-            try:
-                request.sendall(
-                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n"
-                    b"Connection: close\r\n\r\n"
-                )
-            except OSError:
-                pass
+            self._drop_ip(ip)
+            self._reject(request)
             self.shutdown_request(request)
             return
         try:
             super().process_request(request, client_address)
         except Exception:
             CONN_SEM.release()
+            self._drop_ip(ip)
             raise
 
     def process_request_thread(self, request, client_address):
+        ip = client_address[0] if client_address else "?"
         try:
             super().process_request_thread(request, client_address)
         finally:
             CONN_SEM.release()
+            self._drop_ip(ip)
 
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "easyfileshare"
     sys_version = ""
     protocol_version = "HTTP/1.1"
-    timeout = 120  # corta clientes que dejan la conexión colgada
+    timeout = 30  # corta clientes que dejan la conexión colgada (cabeceras lentas)
 
     # ---------- utilidades ----------
     def log_message(self, fmt, *args):
@@ -922,6 +1061,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def setup(self):
         self._body_read = False
+        self._responded = False
         super().setup()
         with CONNS_LOCK:
             CONNS.add(self.connection)
@@ -934,17 +1074,22 @@ class Handler(BaseHTTPRequestHandler):
     def _close_if_body_pending(self):
         """Si respondemos sin haber leído el cuerpo, cerramos: si no, la siguiente
         petición de la conexión se leería dentro de los bytes sobrantes."""
-        if self._body_read:
+        if getattr(self, "_body_read", False):
             return
-        if self.headers.get("Content-Length") not in (None, "0") or self.headers.get(
-            "Transfer-Encoding"
-        ):
+        h = getattr(self, "headers", None)
+        if h is None:
+            return
+        try:
+            if h.get("Content-Length") not in (None, "0") or h.get("Transfer-Encoding"):
+                self.close_connection = True
+        except Exception:  # noqa: BLE001
             self.close_connection = True
 
     def sec_headers(self):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "same-origin")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         self.send_header(
             "Content-Security-Policy",
             "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
@@ -979,6 +1124,7 @@ class Handler(BaseHTTPRequestHandler):
     def send_page(self, filename):
         with open(os.path.join(HERE, "static", filename), "rb") as f:
             page = f.read()
+        self._close_if_body_pending()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(page)))
@@ -1004,26 +1150,28 @@ class Handler(BaseHTTPRequestHandler):
             return self.headers.get("X-Forwarded-Proto", "").strip().lower() == "https"
         return PUBLIC_URL.startswith("https://")
 
-    def same_origin(self):
-        """Freno CSRF: si el navegador manda Origin/Referer, debe ser nuestro host."""
+    def same_origin(self, require_header=False):
+        """Freno CSRF: si el navegador manda Origin/Referer, debe ser nuestro host.
+        require_header=True (logout) no se fía de la ausencia de cabecera."""
         host = (self.headers.get("Host") or "").strip().lower()
+        seen = False
         for h in ("Origin", "Referer"):
             v = self.headers.get(h)
             if not v:
                 continue
+            seen = True
             if v.strip().lower() == "null":
                 return False
             ph = urllib.parse.urlsplit(v)
             if not ph.netloc or ph.netloc.lower() != host:
                 return False
-        return True
+        return seen or not require_header
 
     def owner_key(self):
         """Identidad estable para reanudar: la de las credenciales, no la sesión.
         Permite reanudar desde otro navegador o tras volver a entrar, y al cambiar
         la contraseña las subidas viejas dejan de poder reanudarse."""
-        raw = "own:" + CREDS["user"] + ":" + CREDS["password"]
-        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+        return cred_tag()
 
     def redirect(self, loc):
         self._close_if_body_pending()
@@ -1031,6 +1179,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Location", loc)
         self.send_header("Content-Length", "0")
         self.send_header("Cache-Control", "no-store")
+        self.sec_headers()
         self.end_headers()
 
     def cookie_token(self):
@@ -1062,8 +1211,9 @@ class Handler(BaseHTTPRequestHandler):
         ip = self.client_ip()
         now = time.time()
         with LOCK:
-            if len(AUTH_FAILS) > 1000:
-                for k in [k for k, v in AUTH_FAILS.items() if not v]:
+            if len(AUTH_FAILS) > 200:
+                # purga de verdad: IPs cuyos intentos ya han salido de la ventana
+                for k in [k for k, v in AUTH_FAILS.items() if not any(now - t < 300 for t in v)]:
                     AUTH_FAILS.pop(k, None)
             fails = [t for t in AUTH_FAILS.get(ip, []) if now - t < 300]
             if fails:
@@ -1072,12 +1222,12 @@ class Handler(BaseHTTPRequestHandler):
                 AUTH_FAILS.pop(ip, None)
             if len(fails) >= 10:
                 return False, True
-        ok_u = hmac.compare_digest(u.encode("utf-8"), CREDS["user"].encode("utf-8"))
-        ok_p = hmac.compare_digest(p.encode("utf-8"), CREDS["password"].encode("utf-8"))
-        ok = ok_u and ok_p
-        if not ok:
-            with LOCK:
-                AUTH_FAILS.setdefault(ip, []).append(now)
+            ok_u = hmac.compare_digest(u.encode("utf-8"), CREDS["user"].encode("utf-8"))
+            ok_p = hmac.compare_digest(p.encode("utf-8"), CREDS["password"].encode("utf-8"))
+            ok = ok_u and ok_p
+            if not ok:
+                fails.append(now)  # cuenta en la misma sección crítica
+                AUTH_FAILS[ip] = fails
         return ok, False
 
     def authed(self):
@@ -1094,6 +1244,9 @@ class Handler(BaseHTTPRequestHandler):
         return False, False
 
     def require_auth(self, page=False):
+        if self.headers.get("Transfer-Encoding"):
+            # no soportamos cuerpos chunked: mejor cortar que leer como si no hubiera cuerpo
+            self.close_connection = True
         ok, limited = self.authed()
         if limited:
             if page:
@@ -1106,11 +1259,12 @@ class Handler(BaseHTTPRequestHandler):
                 nxt = urllib.parse.quote(self.path, safe="")
                 self.redirect("/login?next=" + nxt)
             else:
-                if self.headers.get("Content-Length") not in (None, "0"):
-                    self.close_connection = True
+                self._close_if_body_pending()
                 self.send_response(401)
                 self.send_header("WWW-Authenticate", 'Basic realm="Easy file share"')
                 self.send_header("Content-Length", "0")
+                self.send_header("Cache-Control", "no-store")
+                self.sec_headers()
                 self.end_headers()
             return False
         return True
@@ -1149,6 +1303,7 @@ class Handler(BaseHTTPRequestHandler):
         with LOCK:
             SESSIONS[token] = [now + SESSION_TTL, now + SESSION_MAX]
         save_sessions()
+        self._close_if_body_pending()
         self.send_response(303)
         self.send_header("Location", nxt)
         secure = "; Secure" if self.is_https() else ""
@@ -1158,6 +1313,7 @@ class Handler(BaseHTTPRequestHandler):
         )
         self.send_header("Content-Length", "0")
         self.send_header("Cache-Control", "no-store")
+        self.sec_headers()
         self.end_headers()
         log(f"login ok ip={self.client_ip()}")
 
@@ -1184,10 +1340,14 @@ class Handler(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_GET(self):
+        if STOPPING.is_set():
+            self.close_connection = True
+            self.send_json(503, {"ok": False, "error": "servidor deteniéndose"})
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         if path == "/healthz":
-            self.send_text(200, "ok")
+            self.send_text(200, "ok " + VERSION)
             return
         if path == "/login":
             if self.cookie_session():
@@ -1196,7 +1356,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_page("login.html")
             return
         if path == "/logout":
-            if not self.same_origin():
+            if not self.same_origin(require_header=True):
                 self.send_text(403, "origen no permitido")
                 return
             token = self.cookie_token()
@@ -1261,25 +1421,36 @@ class Handler(BaseHTTPRequestHandler):
         start, end = 0, size - 1
         partial = False
         rng = self.headers.get("Range")
-        if rng and rng.startswith("bytes="):
-            spec = rng[6:].split(",")[0].strip()
-            a, _, b = spec.partition("-")
-            try:
-                if a == "":
-                    start = max(0, size - int(b))
-                else:
-                    start = int(a)
-                    end = int(b) if b else size - 1
-            except ValueError:
-                start, end = 0, size - 1
-            start = max(0, start)
+        # solo un rango "bytes=a-b" bien formado; multirrango o sintaxis rara -> 200 completo
+        rvalid = False
+        if rng and rng.startswith("bytes=") and size > 0:
+            spec = rng[6:].strip()
+            a, sep, b = spec.partition("-")
+            if sep and "," not in spec and (a or b):
+                try:
+                    if a == "":
+                        n = int(b)
+                        if n > 0:
+                            start = max(0, size - n)
+                            end = size - 1
+                            rvalid = True
+                    else:
+                        start = int(a)
+                        end = int(b) if b else size - 1
+                        if start >= 0 and (b == "" or end >= start):
+                            rvalid = True
+                except ValueError:
+                    rvalid = False
+        if rvalid:
             end = min(end, size - 1)
-            if size == 0:
-                start, end = 0, 0
-            elif start > end or start >= size:
+            if start > end or start >= size:
                 self.send_response(416)
                 self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
                 self.send_header("Content-Length", "0")
+                self.send_header("Cache-Control", "no-store")
+                self.sec_headers()
                 self.end_headers()
                 return
             partial = True
@@ -1358,26 +1529,45 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     # ---------- POST ----------
+    def send_response(self, code, message=None):
+        self._responded = True
+        self._close_if_body_pending()  # toda respuesta pasa por aquí: nunca deja cuerpo a medias
+        super().send_response(code, message)
+
     def handle_one_request(self):
         with ACTIVE_LOCK:
             ACTIVE[0] += 1
         try:
             super().handle_one_request()
+        except (ConnectionError, BrokenPipeError, TimeoutError) as e:
+            # cliente que cierra a medias o deja de leer: no es un error del servidor
+            self.close_connection = True
+            if not STOPPING.is_set():
+                log(f"conexión cortada: {type(e).__name__}: {e}")
         except Exception:  # noqa: BLE001
             tb = traceback.format_exc()
             log("ERROR no controlado:\n" + tb)
-            if notify_error_allowed():
-                # el traceback se queda en el log; a Telegram solo un aviso sin datos internos
-                notify("\U0001f41e Error interno en Easy file share; hay un traceback en los logs")
-            try:
-                self.send_json(500, {"ok": False, "error": "error interno"})
-            except Exception:  # noqa: BLE001
-                pass
+            self.close_connection = True
+            if not STOPPING.is_set():
+                if notify_error_allowed():
+                    # el traceback se queda en el log; a Telegram solo un aviso sin datos internos
+                    notify(
+                        "\U0001f41e Error interno en Easy file share; hay un traceback en los logs"
+                    )
+                if not self._responded:
+                    try:
+                        self.send_json(500, {"ok": False, "error": "error interno"})
+                    except Exception:  # noqa: BLE001
+                        pass
         finally:
             with ACTIVE_LOCK:
                 ACTIVE[0] -= 1
 
     def do_POST(self):
+        if STOPPING.is_set():
+            self.close_connection = True
+            self.send_json(503, {"ok": False, "error": "servidor deteniéndose"})
+            return
         if not self.same_origin():
             self.close_connection = True
             self.send_json(403, {"ok": False, "error": "origen no permitido"})
@@ -1395,13 +1585,20 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(data, dict):
             self.send_json(400, {"ok": False, "error": "petición inválida"})
             return
-        try:
-            size = int(data.get("size", -1))
-        except (TypeError, ValueError):
+        raw_size = data.get("size", -1)
+        if (
+            isinstance(raw_size, bool)
+            or not isinstance(raw_size, (int, float))
+            or not math.isfinite(raw_size)
+        ):
             size = -1
-        name = str(data.get("name", ""))[:300]
-        fp = str(data.get("fingerprint", ""))[:400]
-        if size < 0 or not name:
+        else:
+            size = int(raw_size)
+        raw_name = data.get("name")
+        name = raw_name[:300] if isinstance(raw_name, str) else ""
+        raw_fp = data.get("fingerprint")
+        fp = raw_fp[:400] if isinstance(raw_fp, str) else ""
+        if size < 0 or not name or not fp:
             self.send_json(400, {"ok": False, "error": "faltan datos"})
             return
         if MAX_FILE and size > MAX_FILE:
@@ -1420,63 +1617,102 @@ class Handler(BaseHTTPRequestHandler):
         cleanup_orphans()
         cleanup_partials()
         sess = self.owner_key()
-        # ¿reanudar una subida previa con la misma huella? índice en memoria: sin E/S
-        resume = None
-        with LOCK:
-            uid0 = RESUME_IDX.get((sess, fp, size))
-        if uid0:
+        key = (sess, fp, size)
+        # reserva y alta en el índice en la misma sección crítica; la E/S va fuera
+        uid = None
+        sin_sitio = False
+        en_prep = False
+        for _ in range(3):
+            with LOCK:
+                uid0 = RESUME_IDX.get(key)
+                if uid0 is None:
+                    # se descuenta también lo prometido por las otras subidas en curso
+                    # (las reservas inactivas caducan: ver reserved_bytes)
+                    if libre - size - reserved_bytes() < MIN_FREE:
+                        sin_sitio = True
+                    else:
+                        uid = secrets.token_hex(12)
+                        RESERVED[uid] = [size, time.time()]
+                        idx_add_locked(sess, fp, size, uid)
+            if sin_sitio:
+                break
+            if uid:
+                break
             mp = os.path.join(META, uid0 + ".json")
             part = os.path.join(TMP, uid0 + ".part")
             if os.path.exists(mp) and os.path.exists(part):
                 try:
                     off = os.path.getsize(part)
-                    if off <= size:
-                        try:
-                            with open(mp) as f:
-                                m = json.load(f)
-                        except Exception:  # noqa: BLE001
-                            m = {}
-                        resume = (uid0, off, m.get("name"))
                 except OSError:
-                    resume = None
-        if resume:
-            self.send_json(
-                200, {"ok": True, "id": resume[0], "offset": resume[1], "name": resume[2]}
-            )
-            return
-        uid = secrets.token_hex(12)
-        with LOCK:
-            # se descuenta también lo prometido por las otras subidas en curso
-            # (las reservas inactivas caducan: ver reserved_bytes)
-            sin_sitio = free_bytes() - size - reserved_bytes() < MIN_FREE
-            if not sin_sitio:
-                os.makedirs(TMP, exist_ok=True)
-                os.makedirs(META, exist_ok=True)
-                RESERVED[uid] = [size, time.time()]
-                idx_add_locked(sess, fp, size, uid)
-                with open(os.path.join(META, uid + ".json"), "w") as f:
-                    json.dump(
-                        {
-                            "name": sanitize(name),
-                            "size": size,
-                            "fingerprint": fp,
-                            "sess": sess,
-                            "ip": self.client_ip(),
-                            "ts": int(time.time()),
-                        },
-                        f,
+                    off = None
+                if off is not None and off <= size:
+                    try:
+                        with open(mp) as f:
+                            m = json.load(f)
+                    except Exception:  # noqa: BLE001
+                        m = {}
+                    if not isinstance(m, dict):
+                        m = {}
+                    self.send_json(
+                        200, {"ok": True, "id": uid0, "offset": off, "name": m.get("name")}
                     )
-                open(os.path.join(TMP, uid + ".part"), "wb").close()
+                    return
+            with LOCK:
+                if RESUME_IDX.get(key) == uid0:
+                    if uid0 in RESERVED:
+                        en_prep = True  # otro hilo lo está preparando ahora mismo
+                    else:
+                        idx_drop_locked(uid0)  # entrada muerta: sin ficha o sin parcial
+            if en_prep:
+                break
         if sin_sitio:
             self.send_json(
                 507, {"ok": False, "error": "no hay espacio suficiente en el NAS ahora mismo"}
             )
+            return
+        if en_prep:
+            self.send_json(409, {"ok": False, "error": "subida en preparación; reintenta"})
+            return
+        if not uid:
+            self.send_json(409, {"ok": False, "error": "reintenta"})
+            return
+        mpath = os.path.join(META, uid + ".json")
+        ppath = os.path.join(TMP, uid + ".part")
+        try:
+            os.makedirs(TMP, exist_ok=True)
+            os.makedirs(META, exist_ok=True)
+            _write_json_600(
+                mpath,
+                {
+                    "name": sanitize(name),
+                    "size": size,
+                    "fingerprint": fp,
+                    "sess": sess,
+                    "ip": self.client_ip(),
+                    "ts": int(time.time()),
+                },
+            )
+            open(ppath, "wb").close()
+        except OSError as e:
+            # rollback: sin reserva, sin índice y sin restos
+            forget_upload(uid)
+            for path in (mpath, ppath):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            log(f"init fallido {uid[:8]}: {e}")
+            self.send_json(500, {"ok": False, "error": "no se pudo preparar la subida"})
             return
         log(f"init {uid[:8]} name={sanitize(name)!r} size={size} ip={self.client_ip()}")
         self.send_json(200, {"ok": True, "id": uid, "offset": 0, "name": sanitize(name)})
 
     # ---------- DELETE ----------
     def do_DELETE(self):
+        if STOPPING.is_set():
+            self.close_connection = True
+            self.send_json(503, {"ok": False, "error": "servidor deteniéndose"})
+            return
         if not self.same_origin():
             self.close_connection = True
             self.send_json(403, {"ok": False, "error": "origen no permitido"})
@@ -1513,7 +1749,7 @@ class Handler(BaseHTTPRequestHandler):
                 or "\\" in name
                 or name.startswith(".")
                 or any(ord(c) < 32 or ord(c) == 127 for c in name)
-                or name.split(".")[0].upper() in RESERVED_NAMES
+                or is_reserved_name(name)
             ):
                 self.send_json(400, {"ok": False, "error": "nombre de archivo inválido"})
                 return
@@ -1539,6 +1775,10 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- PATCH ----------
     def do_PATCH(self):
+        if STOPPING.is_set():
+            self.close_connection = True
+            self.send_json(503, {"ok": False, "error": "servidor deteniéndose"})
+            return
         if not self.same_origin():
             self.close_connection = True
             self.send_json(403, {"ok": False, "error": "origen no permitido"})
@@ -1688,7 +1928,8 @@ def main():
     for d in (DATA, TMP, META, DEST):
         os.makedirs(d, exist_ok=True)
     load_or_create_creds()
-    load_sessions()
+    if load_sessions():
+        save_sessions()  # persiste la migración al formato con huella de credenciales
     if WEB_BASIC_AUTH:
         log(
             "aviso: se acepta autenticacion HTTP Basic; "
@@ -1702,6 +1943,8 @@ def main():
         threading.Thread(target=bot_loop, daemon=True).start()
     elif BOT_TOKEN and not BOT_CHATS:
         log("BOT_TOKEN sin BOT_CHATS: no se activa el bot")
+    fix_data_perms()
+    migrate_legacy_metas()
     cleanup_orphans()
     cleanup_partials()
     idx_rebuild()
@@ -1718,6 +1961,12 @@ def main():
     srv = Server(("0.0.0.0", PORT), Handler)
     threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True).start()
     STOPPING.wait()
+    # cierra el listener ya: no se aceptan conexiones nuevas mientras se espera a las en curso
+    try:
+        srv.shutdown()
+        srv.server_close()
+    except Exception:  # noqa: BLE001
+        pass
     # deja terminar lo que esté en curso (hasta 8 s) antes de tocar los parciales
     limite = time.time() + 8
     while time.time() < limite:
@@ -1739,11 +1988,6 @@ def main():
             time.sleep(0.1)
     else:
         log("sin peticiones en curso")
-    try:
-        srv.shutdown()
-        srv.server_close()
-    except Exception:  # noqa: BLE001
-        pass
     if wipe_setting():
         n = wipe_partials()
         log(f"borradas {n} subida(s) parcial(es) al parar")

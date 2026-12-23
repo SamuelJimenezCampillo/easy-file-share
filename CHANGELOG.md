@@ -1,0 +1,54 @@
+# Cambios
+
+## 1.0 (2026-12-23)
+
+Primera versión estable. Subida por trozos con reanudación, descarga de la carpeta compartida,
+avisos por Telegram y bot de control personal. Incluye todas las correcciones de tres rondas de
+auditoría (revisión de código y pentest).
+
+### Seguridad
+- Cabeceras de seguridad completas (CSP, `X-Content-Type-Options`, `X-Frame-Options`,
+  `Referrer-Policy: same-origin`, `Permissions-Policy`).
+- CSRF comprobado por `Origin`/`Referer` en todas las acciones que cambian algo, incluido
+  `/logout`; `next` saneado (sin redirecciones fuera del sitio).
+- `X-Forwarded-For` solo con `TRUST_PROXY=1` y usando la última IP (la que añade el proxy);
+  el límite de intentos de acceso y su bloqueo usan la IP real del cliente.
+- Cookie de sesión `HttpOnly`, `SameSite=Lax` y `Secure` según el esquema; sesiones con
+  caducidad deslizante y caducidad absoluta de 30 días.
+- Contraseña fuera de los logs; tokens sustituidos por `***` en cualquier mensaje.
+- `WEB_BASIC_AUTH=0` permite desactivar la autenticación básica HTTP.
+- Tope de conexiones simultáneas (`MAX_CONNS=64`) y por IP (`MAX_CONNS_IP=16`, `503` inmediato
+  al llenarse); espera de cabeceras de 30 s.
+- Al responder sin haber leído el cuerpo de la petición, la conexión se cierra (evita
+  contrabando de peticiones en HTTP keep-alive).
+- Saneado de nombres: caracteres de control, caracteres Unicode invisibles/bidi (`Cf`) y
+  nombres reservados de Windows (`CON`, `NUL`, `COM7`…) que se reescriben como `_CON`…
+- `Range` acotado al tamaño real, un solo rango y sintaxis estricta (multirrango o basura se
+  sirve entero); 416 con cabeceras completas; `HEAD` responde como `GET` sin cuerpo.
+- Sesiones atadas a la huella de las credenciales: si se cambian (o a mano en el fichero),
+  las guardadas dejan de valer; las antiguas sin huella se migran sin alargar su caducidad.
+- `/logout` exige `Origin`/`Referer` presente; `Transfer-Encoding` inesperado corta la conexión.
+- Bot de Telegram solo atiende chats privados con el dueño (ignora grupos, reenviados y
+  remitentes ajenos).
+- Ficheros de datos (`creds.json`, `sessions.json`, `config.json`, `*.jsonl`) con permisos `0600`.
+
+### Robustez
+- Un lock por subida y bloqueo global para reservas de espacio; las reservas sin actividad
+  caducan a los 30 minutos y si no hay espacio se responde `507`.
+- Reanudación ligada a las credenciales: se puede reanudar desde otro navegador o tras volver
+  a entrar, y al cambiar la contraseña las subidas antiguas dejan de reanudarse.
+- Índice en memoria para reanudar sin recorrer `meta/` en cada petición (se reconstruye al
+  arrancar).
+- `init` con refuerzo de espacio y comprobación de disco en `DEST_DIR` (donde caen los ficheros).
+- Escrituras atómicas (`os.replace`) con fichero temporal propio por hilo.
+- Apagado ordenado: espera a las peticiones en curso, corta los sockets atascados y borra los
+  parciales con timeout por lock (si alguno está escribiendo, lo respeta). Se puede configurar
+  desde el bot con `/parciales`.
+- Errores internos: traceback solo en los logs; por Telegram un aviso breve.
+- `/api/init` devuelve `offset` para reanudar; los trozos por `Range` no cuentan como descarga
+  completa en las estadísticas.
+
+### Otros
+- `GET /healthz` devuelve `ok 1.0`.
+- `Dockerfile` con usuario sin privilegios (`appuser`, uid 10001).
+- Ejemplo de `docker-compose` con `TRUST_PROXY`, `WEB_BASIC_AUTH` y `MAX_CONNS`.
