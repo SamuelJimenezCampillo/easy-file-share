@@ -266,7 +266,7 @@ def tg_send(chat, text, keyboard=None, message_id=None):
 
 
 def creds_text():
-    txt = f"Usuario: {CREDS['user']}\nContraseña: {CREDS['password']}"
+    txt = f"Nombre de usuario: {CREDS['user']}\nContraseña: {CREDS['password']}"
     if PUBLIC_URL:
         txt += f"\n{PUBLIC_URL}"
     return txt
@@ -275,11 +275,9 @@ def creds_text():
 def bot_keyboard():
     return {
         "inline_keyboard": [
-            [
-                {"text": "🎲 Nuevo usuario", "callback_data": "r:u"},
-                {"text": "🎲 Nueva contraseña", "callback_data": "r:p"},
-            ],
-            [{"text": "🎲 Cambiar ambos", "callback_data": "r:b"}],
+            [{"text": "🎲 Nuevo nombre de usuario", "callback_data": "r:u"}],
+            [{"text": "🎲 Nueva contraseña", "callback_data": "r:p"}],
+            [{"text": "🎲 Nuevo nombre de usuario y contraseña", "callback_data": "r:b"}],
         ]
     }
 
@@ -287,11 +285,11 @@ def bot_keyboard():
 def bot_help():
     return (
         "Easy file share — control del acceso web\n\n"
-        "/credenciales — ver usuario y contraseña\n"
-        "/cambiar — botones para generarlos aleatoriamente\n"
-        "/nuevo — generar usuario y contraseña nuevos\n"
-        "/usuario <nombre> — poner el usuario que quieras (3-32 letras, números, . _ -)\n"
-        "/password <contraseña> — poner la contraseña que quieras (8-64, sin espacios)\n\n"
+        "/credenciales — ver el nombre de usuario y la contraseña\n"
+        "/cambiar — botones para generar nombre de usuario y contraseña aleatorios\n"
+        "/nuevo — generará un nuevo nombre de usuario y contraseña\n"
+        "/usuario <nombre> — cambiar el nombre de usuario (3-32 letras, números, . _ -)\n"
+        "/password <contraseña> — cambiar la contraseña (8-64, sin espacios)\n\n"
         "Al cambiar las credenciales se cierran las sesiones abiertas."
     )
 
@@ -314,13 +312,13 @@ def bot_handle_message(msg):
         tg_send(chat, "Elige qué cambiar:\n\n" + creds_text(), bot_keyboard())
     elif cmd in ("/nuevo", "/aleatorio"):
         change_creds(user=gen_user(), password=gen_pass())
-        tg_send(chat, "Nuevas credenciales aleatorias\n" + creds_text(), bot_keyboard())
+        tg_send(chat, "Nuevo nombre de usuario y contraseña\n" + creds_text(), bot_keyboard())
     elif cmd == "/usuario":
         if not USER_RE.match(arg):
             tg_send(chat, "Uso: /usuario <nombre> (3-32 caracteres: letras, números, . _ -)")
             return
         change_creds(user=arg)
-        tg_send(chat, "Usuario cambiado\n" + creds_text(), bot_keyboard())
+        tg_send(chat, "Nombre de usuario cambiado\n" + creds_text(), bot_keyboard())
     elif cmd in ("/password", "/pass", "/clave"):
         if not (8 <= len(arg) <= 64) or any(c.isspace() for c in arg):
             tg_send(chat, "Uso: /password <contraseña> (8-64 caracteres, sin espacios)")
