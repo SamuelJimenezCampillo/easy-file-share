@@ -467,12 +467,31 @@ def bot_help():
         "Easy file share — control del acceso web\n\n"
         "/credenciales — ver el nombre de usuario y la contraseña\n"
         "/cambiar — abrir el menú para cambiar el nombre de usuario y/o la contraseña\n"
-        "/usuario <nombre> — cambiar el nombre de usuario (3-32: letras, números, . _ -)\n"
-        "/password <contraseña> — cambiar la contraseña (8-64, sin espacios; también /contraseña)\n"
+        "/usuario — cambiar el nombre de usuario (te pido el nuevo después; 3-32: letras, números, . _ -)\n"
+        "/password — cambiar la contraseña (te pido la nueva después; 8-64, sin espacios; también /contraseña)\n"
         "/parciales — qué hacer con las subidas a medias al parar el contenedor (borrarlas o conservarlas)\n\n"
         "Al cambiar las credenciales se cierran las sesiones abiertas.\n"
         "Puedes cerrar el menú de botones con ✖️ Cerrar."
     )
+
+
+BOT_PENDING = {}  # chat -> (modo, momento): esperando nombre de usuario o contraseña
+PENDING_TTL = 600
+
+
+def ask_keyboard():
+    return {"inline_keyboard": [[{"text": "✖️ Cancelar", "callback_data": "in:c"}]]}
+
+
+def ask_text(mode):
+    if mode == "user":
+        return "Nuevo nombre de usuario\n\nEscribe el nombre de usuario que quieres (3-32: letras, números y . _ -) y envíamelo como mensaje."
+    return "Nueva contraseña\n\nEscribe la contraseña que quieres (8-64, sin espacios) y envíamelo como mensaje."
+
+
+def ask_pending(chat, mode):
+    BOT_PENDING[chat] = (mode, time.time())
+    tg_send(chat, ask_text(mode), ask_keyboard())
 
 
 def bot_handle_message(msg):
@@ -480,8 +499,36 @@ def bot_handle_message(msg):
     if chat not in BOT_CHATS:
         return
     text = (msg.get("text") or "").strip()
-    if not text.startswith("/"):
+    if not text:
         return
+    if not text.startswith("/"):
+        mode, ts = BOT_PENDING.get(chat, (None, 0))
+        if not mode:
+            return
+        if time.time() - ts > PENDING_TTL:
+            BOT_PENDING.pop(chat, None)
+            tg_send(chat, "Pasó demasiado tiempo: no se ha cambiado nada. Repite el comando cuando quieras.")
+            return
+        if mode == "user":
+            err = user_error(text)
+            if err:
+                bot_error(chat, "No se ha cambiado el nombre de usuario", err)
+                ask_pending(chat, "user")
+                return
+            change_creds(user=text)
+            BOT_PENDING.pop(chat, None)
+            tg_send(chat, "Nombre de usuario cambiado\n" + creds_text(), parse_mode="HTML")
+            return
+        err = pass_error(text)
+        if err:
+            bot_error(chat, "No se ha cambiado la contraseña", err)
+            ask_pending(chat, "pass")
+            return
+        change_creds(password=text)
+        BOT_PENDING.pop(chat, None)
+        tg_send(chat, "Contraseña cambiada\n" + creds_text(), parse_mode="HTML")
+        return
+    BOT_PENDING.pop(chat, None)
     cmd, _, arg = text.partition(" ")
     cmd = cmd.split("@")[0].lower()
     arg = arg.strip()
@@ -492,6 +539,9 @@ def bot_handle_message(msg):
     elif cmd == "/cambiar":
         tg_send(chat, "Elige qué cambiar:\n\n" + creds_text(), bot_keyboard(), parse_mode="HTML")
     elif cmd == "/usuario":
+        if not arg:
+            ask_pending(chat, "user")
+            return
         err = user_error(arg)
         if err:
             bot_error(chat, "No se ha cambiado el nombre de usuario", err)
@@ -512,6 +562,9 @@ def bot_handle_message(msg):
         else:
             tg_send(chat, partials_text(), partials_keyboard(), parse_mode="HTML")
     elif cmd in ("/password", "/pass", "/clave", "/contraseña", "/contrasena"):
+        if not arg:
+            ask_pending(chat, "pass")
+            return
         err = pass_error(arg)
         if err:
             bot_error(chat, "No se ha cambiado la contraseña", err)
@@ -532,6 +585,15 @@ def bot_handle_callback(cb):
     if chat not in BOT_CHATS:
         return
     data = cb.get("data", "")
+    if data == "in:c":
+        BOT_PENDING.pop(chat, None)
+        tg_send(
+            chat,
+            "Cancelado. No se ha cambiado nada.",
+            {"inline_keyboard": []},
+            message_id=mid,
+        )
+        return
     if data in ("w:1", "w:0"):
         _cfg_write("wipe_partials_on_stop", data == "w:1")
         log(f"ajuste Telegram: al parar {'se borran' if data == 'w:1' else 'se conservan'} las subidas a medias")
