@@ -287,8 +287,7 @@ def bot_help():
     return (
         "Easy file share — control del acceso web\n\n"
         "/credenciales — ver el nombre de usuario y la contraseña\n"
-        "/cambiar — botones para generar nombre de usuario y contraseña aleatorios\n"
-        "/nuevo — generará un nuevo nombre de usuario y contraseña\n"
+        "/cambiar — abrir el menú para cambiar el nombre de usuario y/o la contraseña\n"
         "/usuario <nombre> — cambiar el nombre de usuario (3-32 letras, números, . _ -)\n"
         "/password <contraseña> — cambiar la contraseña (8-64, sin espacios)\n\n"
         "Al cambiar las credenciales se cierran las sesiones abiertas.\n"
@@ -312,9 +311,6 @@ def bot_handle_message(msg):
         tg_send(chat, "Credenciales actuales\n" + creds_text())
     elif cmd == "/cambiar":
         tg_send(chat, "Elige qué cambiar:\n\n" + creds_text(), bot_keyboard())
-    elif cmd in ("/nuevo", "/aleatorio"):
-        change_creds(user=gen_user(), password=gen_pass())
-        tg_send(chat, "Nuevo nombre de usuario y contraseña\n" + creds_text(), bot_keyboard())
     elif cmd == "/usuario":
         if not USER_RE.match(arg):
             tg_send(chat, "Uso: /usuario <nombre> (3-32 caracteres: letras, números, . _ -)")
