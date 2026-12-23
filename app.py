@@ -29,6 +29,7 @@ DLOG = os.path.join(DATA, "downloads.jsonl")
 MIN_FREE = float(os.environ.get("MIN_FREE_GB", "100")) * 1024 ** 3
 MAX_FILE = float(os.environ.get("MAX_FILE_GB", "0")) * 1024 ** 3
 CHUNK_MAX = int(os.environ.get("CHUNK_MAX_MB", "32")) * 1024 ** 2
+PARTIAL_TTL_H = float(os.environ.get("PARTIAL_TTL_H", "24"))
 TG_TOKEN = os.environ.get("TG_TOKEN", "")
 TG_CHAT = os.environ.get("TG_CHAT", "")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -145,6 +146,45 @@ def notify(text):
             log(f"telegram error: {e}")
 
     threading.Thread(target=_send, daemon=True).start()
+
+
+def cleanup_partials():
+    """Borra subidas a medias (parcial + ficha) con más de PARTIAL_TTL_H horas sin actividad."""
+    cutoff = time.time() - PARTIAL_TTL_H * 3600
+    removed = 0
+    try:
+        names = os.listdir(META)
+    except OSError:
+        return 0
+    for fn in names:
+        if not fn.endswith(".json"):
+            continue
+        uid = fn[:-5]
+        mp = os.path.join(META, fn)
+        pp = os.path.join(TMP, uid + ".part")
+        try:
+            with open(mp) as f:
+                ts = float(json.load(f).get("ts", 0))
+        except Exception:  # noqa: BLE001
+            ts = 0
+        try:
+            ts = max(ts, os.path.getmtime(pp))
+        except OSError:
+            pass
+        if ts and ts < cutoff:
+            with upload_lock(uid):
+                for f in (pp, mp):
+                    try:
+                        os.remove(f)
+                    except OSError:
+                        pass
+                with LOCK:
+                    LOCKS.pop(uid, None)
+            removed += 1
+            log(f"parcial caducado ({PARTIAL_TTL_H:.0f}h) borrado {uid[:8]}")
+    if removed:
+        log(f"limpieza: {removed} subida(s) parcial(es) caducada(s)")
+    return removed
 
 
 def list_shared():
@@ -818,6 +858,7 @@ class Handler(BaseHTTPRequestHandler):
                 },
             )
             return
+        cleanup_partials()
         # ¿reanudar una subida previa con la misma huella?
         with LOCK:
             for uid in os.listdir(META):
@@ -1043,6 +1084,7 @@ def main():
         threading.Thread(target=bot_loop, daemon=True).start()
     elif BOT_TOKEN and not BOT_CHATS:
         log("BOT_TOKEN sin BOT_CHATS: no se activa el bot")
+    cleanup_partials()
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
 
 
