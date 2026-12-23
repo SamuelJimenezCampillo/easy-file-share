@@ -875,13 +875,6 @@ class Handler(BaseHTTPRequestHandler):
             if not os.path.exists(meta_path):
                 self.send_json(404, {"ok": False, "error": "subida inexistente"})
                 return
-            nm, sz = "?", 0
-            try:
-                with open(meta_path) as f:
-                    m = json.load(f)
-                nm, sz = m.get("name", "?"), m.get("size", 0)
-            except Exception:  # noqa: BLE001
-                pass
             with upload_lock(uid):
                 for f in (os.path.join(TMP, uid + ".part"), meta_path):
                     try:
@@ -891,10 +884,6 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:
                     LOCKS.pop(uid, None)
             log(f"subida cancelada {uid[:8]}")
-            notify(
-                "\u26d4 Subida cancelada en Easy file share\n"
-                f"{nm}\n{human(sz)} \u00b7 {self.client_ip()}"
-            )
             self.send_json(200, {"ok": True})
             return
         if path == "/api/file":
