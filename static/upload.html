@@ -87,7 +87,8 @@
 
   <p class="hint">
     Puedes subir archivos de varios GB. Si se corta la conexión, vuelve a elegir el mismo
-    archivo y continúa donde iba. Mantén esta pestaña abierta hasta que termine.
+    archivo y continúa donde iba. Mantén esta pestaña abierta hasta que termine; las subidas
+    a medias caducan a las 24 h.
   </p>
 </main>
 <div id="dlg" class="dlg" hidden>
@@ -227,7 +228,7 @@ function togglePause(it) {
   it.paused = !it.paused;
   const b = it.acts.querySelector('[data-a="pause"]');
   b.textContent = it.paused ? 'Reanudar' : 'Pausar';
-  if (it.paused) it.meta.textContent = 'Pausada — pulsa Reanudar para seguir';
+  if (it.paused) it.meta.textContent = 'Pausada — pulsa Reanudar para seguir (caduca a las 24 h)';
 }
 
 async function cancelUpload(it) {

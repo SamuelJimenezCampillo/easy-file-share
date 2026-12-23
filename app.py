@@ -412,6 +412,7 @@ def partials_text():
     return (
         "Subidas a medias al parar el contenedor\n\n"
         f"Ahora: {state}.\n\n"
+        f"Las subidas a medias caducan solas a las {PARTIAL_TTL_H:.0f} h sin actividad (se borran).\n\n"
         "Toca un botón para cambiarlo (se guarda y sobrevive a reinicios)."
     )
 
