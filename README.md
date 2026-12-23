@@ -11,7 +11,9 @@ descarga termina, así sabes cuándo apagarlo.
 
 - **Subir**: arrastrar y soltar, trozos de 8 MB con reanudación exacta si se corta la conexión,
   sin límite de tamaño (salvo la red de seguridad de espacio libre) y sin sobrescribir archivos.
-  Las subidas a medias caducan y se borran a las 24 h sin actividad (`PARTIAL_TTL_H`).
+  Las subidas a medias caducan y se borran a las 24 h sin actividad (`PARTIAL_TTL_H`); los `.part`
+  huérfanos (sin ficha) se borran siempre, y al parar el contenedor se borran todas las pendientes
+  (`WIPE_PARTIALS_ON_STOP=0` para conservarlas).
 - **Descargar**: lista los archivos de una carpeta montada en solo lectura, con casillas para
   elegir varios. Soporta reanudación por rangos HTTP (`Accept-Ranges`).
 - **Avisos**: mensaje de Telegram al terminar cada subida y cada descarga.
