@@ -15,7 +15,7 @@ descarga termina, así sabes cuándo apagarlo.
   elegir varios. Soporta reanudación por rangos HTTP (`Accept-Ranges`).
 - **Avisos**: mensaje de Telegram al terminar cada subida y cada descarga.
 - **Credenciales aleatorias**: al primer arranque se generan usuario y contraseña aleatorios, se
-  guardan en `data/creds.json` (600) y se muestran en el log del contenedor (`docker logs`).
+  guardan en `data/creds.json` (600) (contraseña de 16 caracteres, con letras, números y símbolos como . ? ¿ ! * + _ -) y se muestran en el log del contenedor (`docker logs`).
 - **Control por Telegram**: bot propio que responde a `/credenciales` (verlas), `/cambiar`
   (botones para generar usuario, contraseña o ambos aleatorios), `/nuevo`, y para ponerlas a mano
   `/usuario <nombre>` y `/password <contraseña>`. Al cambiarlas se cierran las sesiones abiertas.

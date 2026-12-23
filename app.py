@@ -188,9 +188,15 @@ def gen_user():
     return secrets.choice(bases) + "-" + "".join(secrets.choice("0123456789") for _ in range(4))
 
 
+PASS_ALPHABET = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789!@#$%&*?+-_.=~¿¡"
+PASS_SPECIAL = "!@#$%&*?+-_.=~¿¡"
+
+
 def gen_pass():
-    alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789"
-    return "".join(secrets.choice(alphabet) for _ in range(16))
+    chars = [secrets.choice(PASS_ALPHABET) for _ in range(16)]
+    if not any(c in PASS_SPECIAL for c in chars):
+        chars[secrets.randbelow(len(chars))] = secrets.choice(PASS_SPECIAL)
+    return "".join(chars)
 
 
 def save_creds():
