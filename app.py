@@ -10,6 +10,7 @@ import re
 import secrets
 import shutil
 import sys
+import traceback
 import threading
 import time
 import urllib.parse
@@ -137,7 +138,7 @@ def notify(text):
         try:
             data = urllib.parse.urlencode({"chat_id": TG_CHAT, "text": text}).encode()
             req = urllib.request.Request(
-                f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage", data=data
+                f"{TG_API.rstrip('/')}/bot{TG_TOKEN}/sendMessage", data=data
             )
             urllib.request.urlopen(req, timeout=15).read()
         except Exception as e:  # noqa: BLE001
@@ -769,6 +770,18 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     # ---------- POST ----------
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        except Exception:  # noqa: BLE001
+            tb = traceback.format_exc()
+            log("ERROR no controlado:\n" + tb)
+            notify("\U0001f41e Error interno en Easy file share (esto es un bug)\n" + tb[-1200:])
+            try:
+                self.send_json(500, {"ok": False, "error": "error interno"})
+            except Exception:  # noqa: BLE001
+                pass
+
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
         if path == "/login":
@@ -862,6 +875,13 @@ class Handler(BaseHTTPRequestHandler):
             if not os.path.exists(meta_path):
                 self.send_json(404, {"ok": False, "error": "subida inexistente"})
                 return
+            nm, sz = "?", 0
+            try:
+                with open(meta_path) as f:
+                    m = json.load(f)
+                nm, sz = m.get("name", "?"), m.get("size", 0)
+            except Exception:  # noqa: BLE001
+                pass
             with upload_lock(uid):
                 for f in (os.path.join(TMP, uid + ".part"), meta_path):
                     try:
@@ -871,6 +891,10 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:
                     LOCKS.pop(uid, None)
             log(f"subida cancelada {uid[:8]}")
+            notify(
+                "\u26d4 Subida cancelada en Easy file share\n"
+                f"{nm}\n{human(sz)} \u00b7 {self.client_ip()}"
+            )
             self.send_json(200, {"ok": True})
             return
         if path == "/api/file":
@@ -889,12 +913,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(404, {"ok": False, "error": "ese archivo no existe en el NAS"})
                 return
             try:
+                size = os.path.getsize(fp)
                 os.remove(fp)
             except OSError as e:
                 log(f"no se pudo borrar {name}: {e}")
                 self.send_json(500, {"ok": False, "error": "no se pudo borrar el archivo"})
                 return
             log(f"archivo borrado {name}")
+            notify(
+                "\U0001f5d1\ufe0f Subida borrada en Easy file share\n"
+                f"{name}\n{human(size)} \u00b7 {self.client_ip()}"
+            )
             self.send_json(200, {"ok": True})
             return
         self.send_json(404, {"ok": False, "error": "no existe"})
@@ -973,6 +1002,7 @@ class Handler(BaseHTTPRequestHandler):
                     shutil.move(part, dest)
             except OSError as e:
                 log(f"finalize error {uid[:8]}: {e}")
+                notify(f"\u26a0\ufe0f Error guardando una subida en Easy file share\n{final_name}\n{e}")
                 self.send_json(500, {"ok": False, "error": "no se pudo guardar el archivo"})
                 return
             try:
