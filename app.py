@@ -17,8 +17,6 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("PORT", "8080"))
-USER = os.environ.get("BUZON_USER", "")
-PASS = os.environ.get("BUZON_PASS", "")
 DEST = os.environ.get("DEST_DIR", "/destino")
 DATA = os.environ.get("DATA_DIR", "/data")
 SHARE = os.environ.get("SHARE_DIR", "/compartir")
@@ -47,6 +45,18 @@ DL = {}
 SESSION_FILE = os.path.join(DATA, "sessions.json")
 SESSIONS = {}
 SESSION_TTL = 30 * 86400
+CREDS = {"user": "", "password": ""}
+CREDS_FILE = os.path.join(DATA, "creds.json")
+TG_OFFSET_FILE = os.path.join(DATA, "tg_offset.txt")
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+BOT_CHATS = {
+    c.strip()
+    for c in os.environ.get("BOT_CHATS", os.environ.get("TG_CHAT", "")).split(",")
+    if c.strip()
+}
+TG_API = os.environ.get("TG_API_BASE", "https://api.telegram.org")
+PUBLIC_URL = os.environ.get("PUBLIC_URL", "")
+USER_RE = re.compile(r"^[A-Za-z0-9._-]{3,32}$")
 
 
 def load_sessions():
@@ -171,6 +181,216 @@ def resolve_shared(rel):
     return p
 
 
+
+# ---------- credenciales y bot de Telegram ----------
+def gen_user():
+    bases = ["amigo", "invitado", "comparte", "envio", "amistad"]
+    return secrets.choice(bases) + "-" + "".join(secrets.choice("0123456789") for _ in range(4))
+
+
+def gen_pass():
+    alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789"
+    return "".join(secrets.choice(alphabet) for _ in range(16))
+
+
+def save_creds():
+    tmp = CREDS_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(CREDS, f)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, CREDS_FILE)
+
+
+def log_creds(label):
+    log(f"{label}: usuario={CREDS['user']} contraseña={CREDS['password']}")
+    log("  (para cambiarlas: bot de Telegram, comandos /credenciales y /cambiar)")
+
+
+def load_or_create_creds():
+    try:
+        with open(CREDS_FILE) as f:
+            d = json.load(f)
+        if d.get("user") and d.get("password"):
+            CREDS.update(user=d["user"], password=d["password"])
+            log_creds("credenciales actuales del acceso web")
+            return
+    except FileNotFoundError:
+        pass
+    except Exception as e:  # noqa: BLE001
+        log(f"creds.json ilegible ({e}); se generan nuevas")
+    CREDS.update(user=gen_user(), password=gen_pass())
+    save_creds()
+    log_creds("credenciales generadas al arrancar")
+
+
+def change_creds(user=None, password=None):
+    if user is not None:
+        CREDS["user"] = user
+    if password is not None:
+        CREDS["password"] = password
+    save_creds()
+    with LOCK:
+        SESSIONS.clear()
+    save_sessions()
+    log(f"credenciales cambiadas: usuario={CREDS['user']} contraseña={CREDS['password']} (sesiones cerradas)")
+
+
+def tg_call(method, params=None, timeout=40):
+    url = f"{TG_API}/bot{BOT_TOKEN}/{method}"
+    data = urllib.parse.urlencode(
+        {k: (json.dumps(v) if isinstance(v, (dict, list)) else v) for k, v in (params or {}).items()}
+    ).encode()
+    req = urllib.request.Request(url, data=data)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode())
+
+
+def tg_send(chat, text, keyboard=None, message_id=None):
+    params = {"chat_id": chat, "text": text}
+    if keyboard:
+        params["reply_markup"] = keyboard
+    method = "sendMessage"
+    if message_id:
+        method = "editMessageText"
+        params["message_id"] = message_id
+    try:
+        tg_call(method, params)
+    except Exception as e:  # noqa: BLE001
+        log(f"tg send error: {str(e)[:150]}")
+
+
+def creds_text():
+    txt = f"Usuario: {CREDS['user']}\nContraseña: {CREDS['password']}"
+    if PUBLIC_URL:
+        txt += f"\n{PUBLIC_URL}"
+    return txt
+
+
+def bot_keyboard():
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "🎲 Nuevo usuario", "callback_data": "r:u"},
+                {"text": "🎲 Nueva contraseña", "callback_data": "r:p"},
+            ],
+            [{"text": "🎲 Cambiar ambos", "callback_data": "r:b"}],
+        ]
+    }
+
+
+def bot_help():
+    return (
+        "Easy file share — control del acceso web\n\n"
+        "/credenciales — ver usuario y contraseña\n"
+        "/cambiar — botones para generarlos aleatoriamente\n"
+        "/nuevo — generar usuario y contraseña nuevos\n"
+        "/usuario <nombre> — poner el usuario que quieras (3-32 letras, números, . _ -)\n"
+        "/password <contraseña> — poner la contraseña que quieras (8-64, sin espacios)\n\n"
+        "Al cambiar las credenciales se cierran las sesiones abiertas."
+    )
+
+
+def bot_handle_message(msg):
+    chat = str(msg.get("chat", {}).get("id", ""))
+    if chat not in BOT_CHATS:
+        return
+    text = (msg.get("text") or "").strip()
+    if not text.startswith("/"):
+        return
+    cmd, _, arg = text.partition(" ")
+    cmd = cmd.split("@")[0].lower()
+    arg = arg.strip()
+    if cmd in ("/start", "/ayuda", "/help"):
+        tg_send(chat, bot_help())
+    elif cmd in ("/credenciales", "/ver"):
+        tg_send(chat, "Credenciales actuales\n" + creds_text())
+    elif cmd == "/cambiar":
+        tg_send(chat, "Elige qué cambiar:\n\n" + creds_text(), bot_keyboard())
+    elif cmd in ("/nuevo", "/aleatorio"):
+        change_creds(user=gen_user(), password=gen_pass())
+        tg_send(chat, "Nuevas credenciales aleatorias\n" + creds_text(), bot_keyboard())
+    elif cmd == "/usuario":
+        if not USER_RE.match(arg):
+            tg_send(chat, "Uso: /usuario <nombre> (3-32 caracteres: letras, números, . _ -)")
+            return
+        change_creds(user=arg)
+        tg_send(chat, "Usuario cambiado\n" + creds_text(), bot_keyboard())
+    elif cmd in ("/password", "/pass", "/clave"):
+        if not (8 <= len(arg) <= 64) or any(c.isspace() for c in arg):
+            tg_send(chat, "Uso: /password <contraseña> (8-64 caracteres, sin espacios)")
+            return
+        change_creds(password=arg)
+        tg_send(chat, "Contraseña cambiada\n" + creds_text(), bot_keyboard())
+    else:
+        tg_send(chat, "No conozco ese comando.\n\n" + bot_help())
+
+
+def bot_handle_callback(cb):
+    chat = str(cb.get("message", {}).get("chat", {}).get("id", ""))
+    mid = cb.get("message", {}).get("message_id")
+    try:
+        tg_call("answerCallbackQuery", {"callback_query_id": cb.get("id", "")})
+    except Exception:  # noqa: BLE001
+        pass
+    if chat not in BOT_CHATS:
+        return
+    data = cb.get("data", "")
+    if data == "r:u":
+        change_creds(user=gen_user())
+    elif data == "r:p":
+        change_creds(password=gen_pass())
+    elif data == "r:b":
+        change_creds(user=gen_user(), password=gen_pass())
+    else:
+        return
+    tg_send(chat, "Credenciales actualizadas\n" + creds_text(), bot_keyboard(), message_id=mid)
+
+
+def bot_handle_update(upd):
+    if "message" in upd:
+        bot_handle_message(upd["message"])
+    elif "callback_query" in upd:
+        bot_handle_callback(upd["callback_query"])
+
+
+def bot_loop():
+    offset = 0
+    try:
+        with open(TG_OFFSET_FILE) as f:
+            offset = int(f.read().strip() or 0)
+    except Exception:  # noqa: BLE001
+        pass
+    log("bot de Telegram activo (polling)")
+    while True:
+        try:
+            r = tg_call(
+                "getUpdates",
+                {"timeout": 25, "offset": offset, "allowed_updates": json.dumps(["message", "callback_query"])},
+                timeout=45,
+            )
+            if not r.get("ok"):
+                log(f"getUpdates fallo: {r.get('description')}")
+                if r.get("error_code") == 409:
+                    log("409: otro proceso está leyendo este bot; usa un bot dedicado (BOT_TOKEN)")
+                time.sleep(3)
+                continue
+            for u in r.get("result", []):
+                offset = max(offset, int(u["update_id"]) + 1)
+                try:
+                    bot_handle_update(u)
+                except Exception as e:  # noqa: BLE001
+                    log(f"tg comando falló: {e}")
+            try:
+                with open(TG_OFFSET_FILE, "w") as f:
+                    f.write(str(offset))
+            except OSError:
+                pass
+        except Exception as e:  # noqa: BLE001
+            msg = str(e).replace(BOT_TOKEN, "***") if BOT_TOKEN else str(e)
+            log(f"tg poll error: {msg[:160]}")
+            time.sleep(5)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "easyfileshare"
     protocol_version = "HTTP/1.1"
@@ -251,7 +471,7 @@ class Handler(BaseHTTPRequestHandler):
             AUTH_FAILS[ip] = fails
             if len(fails) >= 10:
                 return False, True
-        ok = hmac.compare_digest(u, USER) and hmac.compare_digest(p, PASS)
+        ok = hmac.compare_digest(u, CREDS["user"]) and hmac.compare_digest(p, CREDS["password"])
         if not ok:
             with LOCK:
                 AUTH_FAILS.setdefault(ip, []).append(now)
@@ -708,14 +928,16 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     for d in (DATA, TMP, META, DEST):
         os.makedirs(d, exist_ok=True)
-    if not USER or not PASS:
-        log("ERROR: faltan BUZON_USER / BUZON_PASS")
-        sys.exit(2)
+    load_or_create_creds()
     load_sessions()
     log(
         f"escuchando en :{PORT} subidas={DEST} compartir={SHARE} "
         f"libre={human(free_bytes())} min_free={human(MIN_FREE)}"
     )
+    if BOT_TOKEN and BOT_CHATS:
+        threading.Thread(target=bot_loop, daemon=True).start()
+    elif BOT_TOKEN and not BOT_CHATS:
+        log("BOT_TOKEN sin BOT_CHATS: no se activa el bot")
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
 
 

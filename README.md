@@ -14,7 +14,12 @@ descarga termina, así sabes cuándo apagarlo.
 - **Descargar**: lista los archivos de una carpeta montada en solo lectura, con casillas para
   elegir varios. Soporta reanudación por rangos HTTP (`Accept-Ranges`).
 - **Avisos**: mensaje de Telegram al terminar cada subida y cada descarga.
-- **Login**: página propia (`/login`) con usuario y contraseña de `.env`, sesión por cookie
+- **Credenciales aleatorias**: al primer arranque se generan usuario y contraseña aleatorios, se
+  guardan en `data/creds.json` (600) y se muestran en el log del contenedor (`docker logs`).
+- **Control por Telegram**: bot propio que responde a `/credenciales` (verlas), `/cambiar`
+  (botones para generar usuario, contraseña o ambos aleatorios), `/nuevo`, y para ponerlas a mano
+  `/usuario <nombre>` y `/password <contraseña>`. Al cambiarlas se cierran las sesiones abiertas.
+- **Login**: página propia (`/login`), sesión por cookie
   HttpOnly + Secure (30 días, sobrevive reinicios) y enlace para salir. La API acepta también
   Basic Auth para scripts.
 - **Seguro por defecto**: todo protegido salvo `/healthz` y `/login`, límite de intentos por
@@ -60,7 +65,10 @@ Con `restart: unless-stopped`, un reinicio del servidor no lo vuelve a encender.
 | `GET /healthz` | Salud, sin autenticación |
 
 Las sesiones se guardan en `data/sessions.json` (600) para que un reinicio del contenedor no
-cierre la sesión a quien ya entró.
+cierre la sesión a quien ya entró. Las credenciales viven en `data/creds.json` (600).
+
+El bot de control necesita un token propio (`BOT_TOKEN`): Telegram entrega los mensajes a una sola
+instancia, así que no puede ser el mismo bot que usa otra aplicación para leer comandos.
 
 Los temporales van dentro de la carpeta de subidas (`.entrada-tmp`) para que el rename final no
 cruce sistemas de ficheros.
