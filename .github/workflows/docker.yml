@@ -1,0 +1,79 @@
+name: imagen
+
+# Publica la imagen en GitHub Container Registry en cada versión:
+#   tag v1.2.0 → ghcr.io/samueljimenezcampillo/easy-file-share:1.2.0 y :latest
+# También se puede lanzar a mano desde Actions.
+#
+# Las etiquetas OCI (org.opencontainers.image.*) viven en el Dockerfile; aquí
+# solo se les pasan los valores. La versión sale del tag y se compara con
+# VERSION en app.py: si no cuadran, el build falla antes de publicar una imagen
+# que diga una versión y contenga otra. Así los instaladores que usan :latest
+# (y docker-controller-bot, Watchtower, etc.) detectan la actualización solos.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  publicar:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      # Docker Hub contesta 401 si el daemon del runner manda credenciales
+      # guardadas que no valen: sin config.json se usa el pull anónimo.
+      - name: Sin credenciales viejas de Docker
+        run: rm -f ~/.docker/config.json
+
+      # QEMU por apt: docker/setup-qemu-action baja tonistiigi/binfmt de Docker
+      # Hub y desde los runners responde 401 (unauthorized).
+      - name: QEMU para arm64
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-user-static binfmt-support
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Etiquetas
+        id: etiquetas
+        run: |
+          version="$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' app.py)"
+          if [ -z "${version}" ]; then
+            echo "::error::no encuentro VERSION en app.py"
+            exit 1
+          fi
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "${GITHUB_REF_NAME#v}" ]; then
+            etiqueta="${GITHUB_REF_NAME#v}"
+            if [ "${etiqueta}" != "${version}" ]; then
+              echo "::error::el tag ${GITHUB_REF_NAME} no coincide con VERSION en app.py (${version})"
+              exit 1
+            fi
+          else
+            # lanzado a mano, sin tag: versión + commit corto
+            etiqueta="${version}-$(echo "${GITHUB_SHA}" | cut -c1-7)"
+          fi
+          echo "tag=${etiqueta}" >> "${GITHUB_OUTPUT}"
+          echo "fecha=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "${GITHUB_OUTPUT}"
+          echo "versión de la imagen: ${etiqueta} (app.py: ${version})"
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/samueljimenezcampillo/easy-file-share:${{ steps.etiquetas.outputs.tag }}
+            ghcr.io/samueljimenezcampillo/easy-file-share:latest
+          build-args: |
+            VERSION=${{ steps.etiquetas.outputs.tag }}
+            BUILD_DATE=${{ steps.etiquetas.outputs.fecha }}
+            VCS_REF=${{ github.sha }}

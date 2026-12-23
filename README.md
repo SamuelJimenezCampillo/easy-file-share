@@ -89,7 +89,8 @@ la vez, y el navegador reanuda si se corta:
 ```bash
 cp .env.example .env          # rellena rutas, UID/GID, Telegram (opcional)
 cp docker-compose.example.yml docker-compose.yml
-docker compose up -d --build
+docker compose pull           # baja la imagen publicada (ghcr.io)
+docker compose up -d
 
 # encender / apagar a demanda
 docker compose up -d
@@ -102,8 +103,29 @@ docker compose stop
 - Lo que suben cae en `UPLOAD_PATH`.
 - Al parar el contenedor, el proxy devuelve una página de "servicio desactivado" en vez de un error.
   Con `restart: unless-stopped`, un reinicio del servidor no lo vuelve a encender.
-- Versión y salud: `curl http://127.0.0.1:8095/healthz` responde `ok 1.1.2` sin pedir credenciales.
+- Versión y salud: `curl http://127.0.0.1:8095/healthz` responde `ok 1.2.0` sin pedir credenciales.
   El historial de cambios está en [CHANGELOG.md](CHANGELOG.md).
+
+### Imagen publicada y actualización automática
+
+Cada versión (tag `vX.Y.Z`) publica la imagen en GitHub Container Registry para `amd64` y `arm64`:
+
+```bash
+docker pull ghcr.io/samueljimenezcampillo/easy-file-share:latest
+```
+
+`docker-compose.example.yml` usa `:latest` por defecto; para quedarte en una versión concreta,
+`TAG=1.2.0 docker compose up -d`. La imagen lleva las etiquetas OCI estándar (`version`,
+`revision`, `created`, `source`…), así que Watchtower, Diun, Portainer o Docker Desktop ven qué
+versión tienes y si hay otra.
+
+Con **docker-controller-bot**, activa las actualizaciones automáticas de `easy-file-share`
+(«Actualizaciones → Auto» en el contenedor): comprueba el registro cada 4 h y, cuando `:latest`
+cambia, baja la imagen y recrea el contenedor con los mismos volúmenes. Las sesiones y las subidas
+a medias sobreviven. A mano es `docker compose pull && docker compose up -d`.
+
+Para construirla desde el código en vez de bajarla, añade `build: .` al compose y usa
+`docker compose up -d --build`.
 
 ### Variables de entorno
 
@@ -162,7 +184,7 @@ los avisos; en ese momento lo registra y lo muestra en el log.
 | `DELETE /api/file?name=<nombre>` | Borra una subida terminada (nunca si está en curso) |
 | `GET /api/files` | Lista de archivos compartidos |
 | `GET /api/download?f=<ruta>` | Descarga (200 o 206 por rango; un solo rango, multi se sirve entero) |
-| `GET /healthz` | Salud, sin autenticación (`ok 1.1.2`) |
+| `GET /healthz` | Salud, sin autenticación (`ok 1.2.0`) |
 | `HEAD` en cualquier ruta | Como `GET` pero sin cuerpo |
 
 El flujo de una subida es: `POST /api/init` con `{name, size, fingerprint}` → respuesta con `id`
@@ -201,7 +223,8 @@ cruce sistemas de ficheros.
   `0600`; los registros sirven para saber quién bajó qué.
 - **Copia de seguridad**: basta con copiar `./data` y las carpetas compartidas. Al restaurar en
   otra máquina puedes copiar también las credenciales sin que se regeneren.
-- **Actualizar**: `git pull && docker compose up -d --build`. Las sesiones y las subidas a medias
+- **Actualizar**: automático con docker-controller-bot (ver arriba) o, a mano,
+  `docker compose pull && docker compose up -d`. Las sesiones y las subidas a medias
   sobreviven; las fichas antiguas sin huella de credencial se adoptan para poder reanudarlas.
 - **Apagar**: `docker compose stop` (o `down`). Primero cierra el puerto (las peticiones nuevas
   reciben `503`), deja terminar hasta 8 s lo que está en curso y luego borra los parciales si así

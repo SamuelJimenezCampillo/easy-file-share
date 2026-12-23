@@ -1,7 +1,8 @@
 services:
   easyfileshare:
-    build: .
-    image: easy-file-share:1.1.2
+    # Imagen publicada en GHCR en cada versión. Para construirla tú mismo,
+    # añade `build: .` y usa `docker compose up -d --build`.
+    image: ghcr.io/samueljimenezcampillo/easy-file-share:${TAG:-latest}
     container_name: easy-file-share
     restart: unless-stopped
     user: "${PUID}:${PGID}"

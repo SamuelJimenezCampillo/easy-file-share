@@ -1,5 +1,15 @@
 # Cambios
 
+## 1.2.0 (2026-12-23)
+
+- **Imagen publicada en GHCR**: cada tag `vX.Y.Z` construye y publica
+  `ghcr.io/samueljimenezcampillo/easy-file-share` para `amd64` y `arm64` (etiquetas `X.Y.Z` y
+  `latest`), con etiquetas OCI (`version`, `revision`, `created`, `source`…). El workflow falla si
+  el tag no coincide con `VERSION` en `app.py`.
+- **Actualización automática**: `docker-compose.example.yml` usa la imagen publicada con
+  `TAG` (por defecto `latest`), lista para que `docker-controller-bot` (o Watchtower/Diun) la
+  actualice sola sin reconstruir.
+
 ## 1.1.2 (2026-12-23)
 
 - **Solo `/password`**: se quitan los alias (`/pass`, `/clave`, `/contrasena`, `/contraseña` y
