@@ -352,9 +352,10 @@ def tg_send(chat, text, keyboard=None, message_id=None, parse_mode=None):
         method = "editMessageText"
         params["message_id"] = message_id
     try:
-        tg_call(method, params)
+        return tg_call(method, params)
     except Exception as e:  # noqa: BLE001
         log(f"tg send error: {str(e)[:150]}")
+        return None
 
 
 def creds_text():
@@ -490,8 +491,14 @@ def ask_text(mode):
 
 
 def ask_pending(chat, mode):
-    BOT_PENDING[chat] = (mode, time.time())
-    tg_send(chat, ask_text(mode), ask_keyboard())
+    r = tg_send(chat, ask_text(mode), ask_keyboard())
+    mid = (((r or {}).get("result") or {}).get("message_id")) if isinstance(r, dict) else None
+    BOT_PENDING[chat] = (mode, time.time(), mid)
+
+
+def clear_prompt(chat, mid, text):
+    if mid:
+        tg_send(chat, text, {"inline_keyboard": []}, message_id=mid)
 
 
 def bot_handle_message(msg):
@@ -502,7 +509,7 @@ def bot_handle_message(msg):
     if not text:
         return
     if not text.startswith("/"):
-        mode, ts = BOT_PENDING.get(chat, (None, 0))
+        mode, ts, mid = BOT_PENDING.get(chat, (None, 0, None))
         if not mode:
             return
         if time.time() - ts > PENDING_TTL:
@@ -517,6 +524,7 @@ def bot_handle_message(msg):
                 return
             change_creds(user=text)
             BOT_PENDING.pop(chat, None)
+            clear_prompt(chat, mid, "Nombre de usuario cambiado.")
             tg_send(chat, "Nombre de usuario cambiado\n" + creds_text(), parse_mode="HTML")
             return
         err = pass_error(text)
@@ -526,6 +534,7 @@ def bot_handle_message(msg):
             return
         change_creds(password=text)
         BOT_PENDING.pop(chat, None)
+        clear_prompt(chat, mid, "Contraseña cambiada.")
         tg_send(chat, "Contraseña cambiada\n" + creds_text(), parse_mode="HTML")
         return
     BOT_PENDING.pop(chat, None)
