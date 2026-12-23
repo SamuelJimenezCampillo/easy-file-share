@@ -283,13 +283,44 @@ def bot_keyboard():
     }
 
 
+def user_error(arg):
+    if not arg:
+        return "Falta el nombre de usuario. Uso: /usuario <nombre>"
+    if any(c.isspace() for c in arg):
+        return "El nombre de usuario no puede tener espacios."
+    if len(arg) < 3:
+        return f"El nombre de usuario debe tener al menos 3 caracteres (tiene {len(arg)})."
+    if len(arg) > 32:
+        return f"El nombre de usuario no puede pasar de 32 caracteres (tiene {len(arg)})."
+    bad = sorted({c for c in arg if not re.match(r"[A-Za-z0-9._-]", c)})
+    if bad:
+        return "El nombre de usuario solo admite letras (sin tildes ni ñ), números y . _ - ; no vale: " + " ".join(bad)
+    if arg == CREDS["user"]:
+        return "Ese ya es el nombre de usuario actual; no se ha cambiado nada."
+    return None
+
+
+def pass_error(arg):
+    if not arg:
+        return "Falta la contraseña. Uso: /password <contraseña>"
+    if any(c.isspace() for c in arg):
+        return "La contraseña no puede tener espacios."
+    if len(arg) < 8:
+        return f"La contraseña debe tener al menos 8 caracteres (tiene {len(arg)})."
+    if len(arg) > 64:
+        return f"La contraseña no puede pasar de 64 caracteres (tiene {len(arg)})."
+    if arg == CREDS["password"]:
+        return "Esa ya es la contraseña actual; no se ha cambiado nada."
+    return None
+
+
 def bot_help():
     return (
         "Easy file share — control del acceso web\n\n"
         "/credenciales — ver el nombre de usuario y la contraseña\n"
         "/cambiar — abrir el menú para cambiar el nombre de usuario y/o la contraseña\n"
-        "/usuario <nombre> — cambiar el nombre de usuario (3-32 letras, números, . _ -)\n"
-        "/password <contraseña> — cambiar la contraseña (8-64, sin espacios)\n\n"
+        "/usuario <nombre> — cambiar el nombre de usuario (3-32: letras, números, . _ -)\n"
+        "/password <contraseña> — cambiar la contraseña (8-64, sin espacios; también /contraseña)\n\n"
         "Al cambiar las credenciales se cierran las sesiones abiertas.\n"
         "Puedes cerrar el menú de botones con ✖️ Cerrar."
     )
@@ -312,17 +343,19 @@ def bot_handle_message(msg):
     elif cmd == "/cambiar":
         tg_send(chat, "Elige qué cambiar:\n\n" + creds_text(), bot_keyboard())
     elif cmd == "/usuario":
-        if not USER_RE.match(arg):
-            tg_send(chat, "Uso: /usuario <nombre> (3-32 caracteres: letras, números, . _ -)")
+        err = user_error(arg)
+        if err:
+            tg_send(chat, "No se ha cambiado el nombre de usuario. " + err)
             return
         change_creds(user=arg)
-        tg_send(chat, "Nombre de usuario cambiado\n" + creds_text(), bot_keyboard())
-    elif cmd in ("/password", "/pass", "/clave"):
-        if not (8 <= len(arg) <= 64) or any(c.isspace() for c in arg):
-            tg_send(chat, "Uso: /password <contraseña> (8-64 caracteres, sin espacios)")
+        tg_send(chat, "Nombre de usuario cambiado\n" + creds_text())
+    elif cmd in ("/password", "/pass", "/clave", "/contraseña", "/contrasena"):
+        err = pass_error(arg)
+        if err:
+            tg_send(chat, "No se ha cambiado la contraseña. " + err)
             return
         change_creds(password=arg)
-        tg_send(chat, "Contraseña cambiada\n" + creds_text(), bot_keyboard())
+        tg_send(chat, "Contraseña cambiada\n" + creds_text())
     else:
         tg_send(chat, "No conozco ese comando.\n\n" + bot_help())
 
