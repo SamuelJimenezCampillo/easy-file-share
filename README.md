@@ -79,6 +79,8 @@ cierre la sesión a quien ya entró. Las credenciales viven en `data/creds.json`
 
 El bot de control necesita un token propio (`BOT_TOKEN`): Telegram entrega los mensajes a una sola
 instancia, así que no puede ser el mismo bot que usa otra aplicación para leer comandos.
+Solo atiende en chat personal (`private`) y solo a los `chat_id` de `BOT_CHATS`/`TG_CHAT`:
+en grupos o supergrupos no responde, y los mensajes reenviados se ignoran.
 
 Los temporales van dentro de la carpeta de subidas (`.entrada-tmp`) para que el rename final no
 cruce sistemas de ficheros.

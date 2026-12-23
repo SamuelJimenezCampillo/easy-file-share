@@ -573,9 +573,28 @@ def clear_prompt(chat, mid, text):
         tg_send(chat, text, {"inline_keyboard": []}, message_id=mid)
 
 
+def bot_chat_ok(chat_obj, from_id=None):
+    """El bot solo atiende en chat personal (privado) y solo a los chats permitidos."""
+    chat_obj = chat_obj or {}
+    if chat_obj.get("type") != "private":
+        return False
+    cid = str(chat_obj.get("id", ""))
+    if not cid or cid not in BOT_CHATS:
+        return False
+    if from_id is not None and str(from_id) != cid:
+        return False
+    return True
+
+
 def bot_handle_message(msg):
-    chat = str(msg.get("chat", {}).get("id", ""))
-    if chat not in BOT_CHATS:
+    chat_obj = msg.get("chat", {}) or {}
+    chat = str(chat_obj.get("id", ""))
+    if not bot_chat_ok(chat_obj, (msg.get("from") or {}).get("id")):
+        if chat_obj.get("type") and chat_obj.get("type") != "private":
+            log(f"bot: ignorado mensaje de chat {chat_obj.get('type')} (solo chat personal)")
+        return
+    # nada de mensajes reenviados: solo lo que escribe Samuel en su chat
+    if msg.get("forward_origin") or msg.get("forward_from") or msg.get("forward_date"):
         return
     text = (msg.get("text") or "").strip()
     if not text:
@@ -657,13 +676,16 @@ def bot_handle_message(msg):
 
 
 def bot_handle_callback(cb):
-    chat = str(cb.get("message", {}).get("chat", {}).get("id", ""))
-    mid = cb.get("message", {}).get("message_id")
+    chat_obj = (cb.get("message") or {}).get("chat", {}) or {}
+    chat = str(chat_obj.get("id", ""))
+    mid = (cb.get("message") or {}).get("message_id")
     try:
         tg_call("answerCallbackQuery", {"callback_query_id": cb.get("id", "")})
     except Exception:  # noqa: BLE001
         pass
-    if chat not in BOT_CHATS:
+    if not bot_chat_ok(chat_obj, (cb.get("from") or {}).get("id")):
+        if chat_obj.get("type") and chat_obj.get("type") != "private":
+            log(f"bot: ignorado botón de chat {chat_obj.get('type')} (solo chat personal)")
         return
     data = cb.get("data", "")
     if data == "in:c":
