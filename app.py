@@ -379,6 +379,53 @@ def bot_keyboard():
     }
 
 
+CONFIG_PATH = os.path.join(DATA, "config.json")
+
+
+def _cfg_read():
+    try:
+        with open(CONFIG_PATH) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _cfg_write(k, v):
+    d = _cfg_read()
+    d[k] = v
+    tmp = CONFIG_PATH + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(d, f)
+    os.replace(tmp, CONFIG_PATH)
+
+
+def wipe_setting():
+    """Valor efectivo: lo guardado por Telegram si existe; si no, la variable de entorno."""
+    v = _cfg_read().get("wipe_partials_on_stop")
+    return v if isinstance(v, bool) else WIPE_ON_STOP
+
+
+def partials_text():
+    cur = wipe_setting()
+    state = "se <b>borran</b>" if cur else "se <b>conservan</b>"
+    return (
+        "Subidas a medias al parar el contenedor\n\n"
+        f"Ahora: {state}.\n\n"
+        "Toca un botón para cambiarlo (se guarda y sobrevive a reinicios)."
+    )
+
+
+def partials_keyboard():
+    return {
+        "inline_keyboard": [
+            [{"text": "🗑 Borrar al parar", "callback_data": "w:1"},
+             {"text": "💾 Conservar al parar", "callback_data": "w:0"}],
+            [{"text": "✖️ Cerrar", "callback_data": "c:x"}],
+        ]
+    }
+
+
 def bot_error(chat, title, detail):
     tg_send(chat, f"❌ <b>{html.escape(title)}</b>\n{html.escape(detail)}", parse_mode="HTML")
 
@@ -420,7 +467,8 @@ def bot_help():
         "/credenciales — ver el nombre de usuario y la contraseña\n"
         "/cambiar — abrir el menú para cambiar el nombre de usuario y/o la contraseña\n"
         "/usuario <nombre> — cambiar el nombre de usuario (3-32: letras, números, . _ -)\n"
-        "/password <contraseña> — cambiar la contraseña (8-64, sin espacios; también /contraseña)\n\n"
+        "/password <contraseña> — cambiar la contraseña (8-64, sin espacios; también /contraseña)\n"
+        "/parciales — qué hacer con las subidas a medias al parar el contenedor (borrarlas o conservarlas)\n\n"
         "Al cambiar las credenciales se cierran las sesiones abiertas.\n"
         "Puedes cerrar el menú de botones con ✖️ Cerrar."
     )
@@ -449,6 +497,19 @@ def bot_handle_message(msg):
             return
         change_creds(user=arg)
         tg_send(chat, "Nombre de usuario cambiado\n" + creds_text(), parse_mode="HTML")
+    elif cmd in ("/parciales", "/parcial", "/parciales_al_parar"):
+        if arg.lower() in ("borrar", "si", "sí", "on", "1"):
+            _cfg_write("wipe_partials_on_stop", True)
+            log("ajuste Telegram: al parar se borran las subidas a medias")
+            tg_send(chat, partials_text(), partials_keyboard(), parse_mode="HTML")
+        elif arg.lower() in ("conservar", "no", "off", "0"):
+            _cfg_write("wipe_partials_on_stop", False)
+            log("ajuste Telegram: al parar se conservan las subidas a medias")
+            tg_send(chat, partials_text(), partials_keyboard(), parse_mode="HTML")
+        elif arg:
+            bot_error(chat, "Argumento no válido", "Uso: /parciales borrar  o  /parciales conservar")
+        else:
+            tg_send(chat, partials_text(), partials_keyboard(), parse_mode="HTML")
     elif cmd in ("/password", "/pass", "/clave", "/contraseña", "/contrasena"):
         err = pass_error(arg)
         if err:
@@ -470,6 +531,11 @@ def bot_handle_callback(cb):
     if chat not in BOT_CHATS:
         return
     data = cb.get("data", "")
+    if data in ("w:1", "w:0"):
+        _cfg_write("wipe_partials_on_stop", data == "w:1")
+        log(f"ajuste Telegram: al parar {'se borran' if data == 'w:1' else 'se conservan'} las subidas a medias")
+        tg_send(chat, partials_text(), partials_keyboard(), message_id=mid, parse_mode="HTML")
+        return
     if data == "c:x":
         tg_send(
             chat,
@@ -1135,10 +1201,11 @@ def main():
         log("BOT_TOKEN sin BOT_CHATS: no se activa el bot")
     cleanup_orphans()
     cleanup_partials()
+    log(f"al parar el contenedor: {'borrar' if wipe_setting() else 'conservar'} subidas a medias")
 
     def _stop(signum, _frame):
         log(f"parando el contenedor (señal {signum})")
-        if WIPE_ON_STOP:
+        if wipe_setting():
             n = wipe_partials()
             log(f"borradas {n} subida(s) parcial(es) al parar")
         os._exit(0)
