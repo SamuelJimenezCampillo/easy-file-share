@@ -52,6 +52,10 @@ docker compose stop
 - Lo que suben cae en `UPLOAD_PATH`.
 - Logs: `data/uploads.jsonl` y `data/downloads.jsonl` (hora, nombre, tamaño, IP).
 
+-Si hay un proxy inverso delante (nginx, caddy...), pon `TRUST_PROXY=1` en el entorno para que
+  se use la IP real del cliente (`X-Forwarded-For`) y `X-Forwarded-Proto` decida si la cookie va
+  con `Secure`. Sin proxy, déjalo en `0` y solo se cree la IP del socket.
+
 Al parar el contenedor, el proxy devuelve una página de "servicio desactivado" en vez de un error.
 Con `restart: unless-stopped`, un reinicio del servidor no lo vuelve a encender.
 
