@@ -55,6 +55,8 @@ docker compose stop
 -Si hay un proxy inverso delante (nginx, caddy...), pon `TRUST_PROXY=1` en el entorno para que
   se use la IP real del cliente (`X-Forwarded-For`) y `X-Forwarded-Proto` decida si la cookie va
   con `Secure`. Sin proxy, déjalo en `0` y solo se cree la IP del socket.
+- `WEB_BASIC_AUTH=0` desactiva la autenticación básica HTTP (`Authorization: Basic`), que por
+  defecto se acepta para scripts; la web con formulario y cookie sigue igual.
 
 Al parar el contenedor, el proxy devuelve una página de "servicio desactivado" en vez de un error.
 Con `restart: unless-stopped`, un reinicio del servidor no lo vuelve a encender.

@@ -51,6 +51,8 @@ AUTH_FAILS = {}
 DL = {}
 # caché que nginx está delante: solo entonces se cree X-Forwarded-For / X-Forwarded-Proto
 TRUST_PROXY = os.environ.get("TRUST_PROXY", "0").strip().lower() in ("1", "true", "yes")
+# ¿se acepta Authorization: Basic (útil para scripts) además de la cookie de sesión?
+WEB_BASIC_AUTH = os.environ.get("WEB_BASIC_AUTH", "1").strip().lower() in ("1", "true", "yes")
 SESSION_IO_LOCK = threading.Lock()
 FINAL_LOCK = threading.Lock()
 # bytes prometidos por subidas en curso (para reservar espacio en disco de verdad)
@@ -777,7 +779,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.sec_headers()
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def send_text(self, code, text, ctype="text/plain; charset=utf-8"):
         body = text.encode()
@@ -787,7 +790,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.sec_headers()
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def send_page(self, filename):
         with open(os.path.join(HERE, "static", filename), "rb") as f:
@@ -798,7 +802,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.sec_headers()
         self.end_headers()
-        self.wfile.write(page)
+        if self.command != "HEAD":
+            self.wfile.write(page)
 
     def peer_ip(self):
         return self.client_address[0] or "?"
@@ -892,7 +897,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.cookie_session():
             return True, False
         h = self.headers.get("Authorization", "")
-        if h.startswith("Basic "):
+        if WEB_BASIC_AUTH and h.startswith("Basic "):
             try:
                 raw = base64.b64decode(h[6:]).decode("utf-8")
                 u, _, p = raw.partition(":")
@@ -982,6 +987,10 @@ class Handler(BaseHTTPRequestHandler):
             return None
 
     # ---------- GET ----------
+    def do_HEAD(self):
+        """Misma ruta que GET, sin cuerpo (los navegadores y curl -I lo usan)."""
+        self.do_GET()
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
@@ -1094,6 +1103,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.sec_headers()
         self.end_headers()
+        if self.command == "HEAD":
+            return
         sent = 0
         ip = self.client_ip()
         try:
@@ -1489,6 +1500,11 @@ def main():
         os.makedirs(d, exist_ok=True)
     load_or_create_creds()
     load_sessions()
+    if WEB_BASIC_AUTH:
+        log(
+            "aviso: acepta Authorization: Basic (WEB_BASIC_AUTH=1); "
+            "pon WEB_BASIC_AUTH=0 para desactivarlo"
+        )
     log(
         f"escuchando en :{PORT} subidas={DEST} compartir={SHARE} "
         f"libre={human(free_bytes())} min_free={human(MIN_FREE)}"
