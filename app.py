@@ -766,7 +766,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
         notify(
             "\U0001f4e5 Descarga completada en Easy file share\n"
-            f"{rel}\n{human(size)} \u00b7 {ip}"
+            f"{rel}\n{human(size)}"
         )
 
     # ---------- POST ----------
@@ -911,7 +911,7 @@ class Handler(BaseHTTPRequestHandler):
             log(f"archivo borrado {name}")
             notify(
                 "\U0001f5d1\ufe0f Subida borrada en Easy file share\n"
-                f"{name}\n{human(size)} \u00b7 {self.client_ip()}"
+                f"{name}\n{human(size)}"
             )
             self.send_json(200, {"ok": True})
             return
@@ -1015,7 +1015,7 @@ class Handler(BaseHTTPRequestHandler):
             log(f"completo {uid[:8]} -> {os.path.basename(dest)} ({human(new)})")
             notify(
                 "\U0001f4e5 Subida completada en Easy file share\n"
-                f"{os.path.basename(dest)}\n{human(new)} \u00b7 {meta.get('ip', '')}"
+                f"{os.path.basename(dest)}\n{human(new)}"
             )
             self.send_json(
                 200,
