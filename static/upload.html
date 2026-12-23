@@ -48,6 +48,24 @@
   .btn.danger:hover { border-color: #ff6b7d; background: rgba(255,107,125,.12); color: #ffd7dc; }
   a.out { position: fixed; top: 18px; right: 22px; color: #7f8ca6; text-decoration: none; font-size: 13px; }
   a.out:hover { color: #e8edf7; }
+  .warnbar {
+    margin: 14px 0 0; padding: 10px 14px; border-radius: 10px; font-size: 13px;
+    background: rgba(255,196,84,.1); border: 1px solid #6b5320; color: #ffd48a;
+  }
+  .warnbar[hidden] { display: none; }
+  .dlg {
+    position: fixed; inset: 0; background: rgba(4,8,18,.74); display: flex;
+    align-items: center; justify-content: center; padding: 20px; z-index: 50;
+  }
+  .dlg[hidden] { display: none; }
+  .dlgbox {
+    width: 100%; max-width: 430px; background: #101a2e; border: 1px solid #2c3b5e;
+    border-radius: 14px; padding: 20px; box-shadow: 0 20px 60px rgba(0,0,0,.5);
+  }
+  .dlgt { font-size: 17px; font-weight: 700; color: #e8edf7; margin-bottom: 8px; }
+  .dlgm { font-size: 14px; color: #b8c4dc; line-height: 1.5; white-space: pre-line; }
+  .dlgb { display: flex; gap: 10px; justify-content: flex-end; margin-top: 18px; flex-wrap: wrap; }
+  .dlgb .btn { padding: 8px 16px; font-size: 14px; }
 </style>
 </head>
 <body>
@@ -64,6 +82,7 @@
     <input id="file" type="file" hidden>
   </div>
 
+  <div id="warnbar" class="warnbar" hidden>Hay subidas en curso. Si cierras o sales de esta página, se cortarán.</div>
   <ul id="files"></ul>
 
   <p class="hint">
@@ -71,11 +90,65 @@
     archivo y continúa donde iba. Mantén esta pestaña abierta hasta que termine.
   </p>
 </main>
+<div id="dlg" class="dlg" hidden>
+  <div class="dlgbox" role="dialog" aria-modal="true">
+    <div class="dlgt" id="dlgt"></div>
+    <div class="dlgm" id="dlgm"></div>
+    <div class="dlgb">
+      <button class="btn" type="button" id="dlgNo">Cancelar</button>
+      <button class="btn danger" type="button" id="dlgOk">Aceptar</button>
+    </div>
+  </div>
+</div>
 <script>
 const CHUNK = 8 * 1024 * 1024;
 const drop = document.getElementById('drop');
 const input = document.getElementById('file');
 const list = document.getElementById('files');
+
+let dialogOpen = false;
+function askDialog(title, msg, okText, showCancel = true) {
+  return new Promise(resolve => {
+    const dlg = document.getElementById('dlg');
+    document.getElementById('dlgt').textContent = title;
+    document.getElementById('dlgm').textContent = msg;
+    const ok = document.getElementById('dlgOk');
+    const no = document.getElementById('dlgNo');
+    ok.textContent = okText || 'Aceptar';
+    no.hidden = !showCancel;
+    dlg.hidden = false;
+    dialogOpen = true;
+    ok.focus();
+    const done = v => {
+      dlg.hidden = true;
+      dialogOpen = false;
+      ok.onclick = null; no.onclick = null; document.onkeydown = null;
+      resolve(v);
+    };
+    ok.onclick = () => done(true);
+    no.onclick = () => done(false);
+    document.onkeydown = e => {
+      if (e.key === 'Escape') done(false);
+      if (e.key === 'Enter') done(true);
+    };
+  });
+}
+
+function updateWarn() {
+  const active = document.querySelectorAll('.item:not(.done)').length;
+  document.getElementById('warnbar').hidden = active === 0;
+}
+
+document.querySelector('a.back').addEventListener('click', async ev => {
+  if (!document.querySelectorAll('.item:not(.done)').length) return;
+  ev.preventDefault();
+  const ok = await askDialog(
+    'Hay subidas en curso',
+    'Si vuelves a la portada se cortarán las subidas que están en marcha.\n¿Seguro que quieres salir?',
+    'Sí, salir'
+  );
+  if (ok) location.href = '/';
+});
 
 function fmt(b) {
   const u = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -131,6 +204,7 @@ function addItem(file) {
   };
   it.acts.querySelector('[data-a="pause"]').addEventListener('click', ev => { ev.stopPropagation(); togglePause(it); });
   it.acts.querySelector('[data-a="cancel"]').addEventListener('click', ev => { ev.stopPropagation(); cancelUpload(it); });
+  updateWarn();
   upload(it).catch(err => fail(it, err));
   return it;
 }
@@ -158,7 +232,12 @@ function togglePause(it) {
 
 async function cancelUpload(it) {
   if (it.cancelled || it.finalName) return;
-  if (!confirm('¿Cancelar la subida de "' + it.file.name + '"?\nSe borrará del NAS lo que ya se había enviado.')) return;
+  const okCancel = await askDialog(
+    'Cancelar subida',
+    '¿Cancelar la subida de "' + it.file.name + '"?\nSe borrará del NAS lo que ya se había enviado.',
+    'Sí, cancelar'
+  );
+  if (!okCancel) return;
   it.cancelled = true;
   it.paused = false;
   try { if (it.xhr) it.xhr.abort(); } catch (e) {}
@@ -177,11 +256,17 @@ async function cancelUpload(it) {
   } else {
     it.meta.textContent = 'Subida cancelada antes de empezar';
   }
+  updateWarn();
 }
 
 async function deleteDone(it) {
   if (!it.finalName) return;
-  if (!confirm('¿Borrar "' + it.finalName + '" del NAS?\nNo se puede recuperar.')) return;
+  const okDel = await askDialog(
+    'Borrar del NAS',
+    '¿Borrar "' + it.finalName + '" del NAS?\nNo se puede recuperar.',
+    'Sí, borrar'
+  );
+  if (!okDel) return;
   it.meta.textContent = 'Borrando…';
   try {
     await api('/api/file?name=' + encodeURIComponent(it.finalName), { method: 'DELETE' });
@@ -279,6 +364,7 @@ async function upload(it) {
       it.pct.textContent = '100 %';
       it.bar.style.width = '100%';
       it.meta.textContent = 'Listo: ' + res.filename + ' (' + fmt(res.size) + ')';
+      updateWarn();
       return;
     }
   }
@@ -296,11 +382,6 @@ drop.addEventListener('click', () => input.click());
 }));
 drop.addEventListener('drop', e => {
   for (const f of e.dataTransfer.files) addItem(f);
-});
-window.addEventListener('beforeunload', e => {
-  if (document.querySelectorAll('.item:not(.done)').length) {
-    e.preventDefault(); e.returnValue = '';
-  }
 });
 </script>
 </body>
