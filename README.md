@@ -14,10 +14,15 @@ descarga termina, así sabes cuándo apagarlo.
 - **Descargar**: lista los archivos de una carpeta montada en solo lectura, con casillas para
   elegir varios. Soporta reanudación por rangos HTTP (`Accept-Ranges`).
 - **Avisos**: mensaje de Telegram al terminar cada subida y cada descarga.
-- **Seguro por defecto**: Basic Auth obligatorio en todo salvo `/healthz`, límite de intentos por
+- **Login**: página propia (`/login`) con usuario y contraseña de `.env`, sesión por cookie
+  HttpOnly + Secure (30 días, sobrevive reinicios) y enlace para salir. La API acepta también
+  Basic Auth para scripts.
+- **Seguro por defecto**: todo protegido salvo `/healthz` y `/login`, límite de intentos por
   IP, nombres saneados, descargas atrapadas dentro de la carpeta compartida, contenedor `read_only`
   sin capacidades ni socket de Docker, escuchando solo en `127.0.0.1`.
 - **Sin dependencias**: Python de la biblioteca estándar y HTML/CSS/JS sin librerías.
+
+![Login](docs/login.png)
 
 ![Descargar](docs/descargar.png)
 
@@ -45,6 +50,7 @@ Con `restart: unless-stopped`, un reinicio del servidor no lo vuelve a encender.
 
 | Ruta | Qué hace |
 |---|---|
+| `GET /login` · `POST /login` · `GET /logout` | Página de acceso, validación y cierre de sesión |
 | `GET /` | Portada con las dos opciones |
 | `GET /subir` · `GET /descargar` | Páginas de subida y descarga |
 | `POST /api/init` | Abre una subida (o devuelve el offset de una ya empezada con la misma huella) |
@@ -52,6 +58,9 @@ Con `restart: unless-stopped`, un reinicio del servidor no lo vuelve a encender.
 | `GET /api/files` | Lista de archivos compartidos |
 | `GET /api/download?f=<ruta>` | Descarga (200 o 206 por rango) |
 | `GET /healthz` | Salud, sin autenticación |
+
+Las sesiones se guardan en `data/sessions.json` (600) para que un reinicio del contenedor no
+cierre la sesión a quien ya entró.
 
 Los temporales van dentro de la carpeta de subidas (`.entrada-tmp`) para que el rename final no
 cruce sistemas de ficheros.

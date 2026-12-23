@@ -13,6 +13,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("PORT", "8080"))
@@ -35,6 +36,7 @@ PAGES = {
     "/": "home.html",
     "/subir": "upload.html",
     "/descargar": "download.html",
+    "/login": "login.html",
 }
 
 LOCK = threading.Lock()
@@ -42,6 +44,32 @@ LOCKS = {}
 AUTH_FAILS = {}
 # bytes servidos por fichero desde la última vez que se avisó (para detectar descarga completa)
 DL = {}
+SESSION_FILE = os.path.join(DATA, "sessions.json")
+SESSIONS = {}
+SESSION_TTL = 30 * 86400
+
+
+def load_sessions():
+    try:
+        with open(SESSION_FILE) as f:
+            d = json.load(f)
+        now = time.time()
+        for k, v in d.items():
+            if isinstance(v, (int, float)) and v > now:
+                SESSIONS[k] = v
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def save_sessions():
+    try:
+        tmp = SESSION_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(SESSIONS, f)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, SESSION_FILE)
+    except OSError as e:
+        log(f"no se pudo guardar sesiones: {e}")
 
 
 def log(msg):
@@ -183,7 +211,39 @@ class Handler(BaseHTTPRequestHandler):
         fwd = self.headers.get("X-Forwarded-For", "")
         return (fwd.split(",")[0].strip() if fwd else self.client_address[0]) or "?"
 
-    def authed(self):
+    def redirect(self, loc):
+        self.send_response(303)
+        self.send_header("Location", loc)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def cookie_token(self):
+        raw = self.headers.get("Cookie", "")
+        if not raw:
+            return None
+        try:
+            jar = SimpleCookie()
+            jar.load(raw)
+        except Exception:  # noqa: BLE001
+            return None
+        m = jar.get("efs_session")
+        return m.value if m else None
+
+    def cookie_session(self):
+        token = self.cookie_token()
+        if not token:
+            return None
+        now = time.time()
+        with LOCK:
+            exp = SESSIONS.get(token)
+            if not exp or exp < now:
+                SESSIONS.pop(token, None)
+                return None
+            SESSIONS[token] = now + SESSION_TTL
+            return token
+
+    def cred_check(self, u, p):
         ip = self.client_ip()
         now = time.time()
         with LOCK:
@@ -191,32 +251,79 @@ class Handler(BaseHTTPRequestHandler):
             AUTH_FAILS[ip] = fails
             if len(fails) >= 10:
                 return False, True
-        h = self.headers.get("Authorization", "")
-        ok = False
-        if h.startswith("Basic "):
-            try:
-                raw = base64.b64decode(h[6:]).decode("utf-8")
-                u, _, p = raw.partition(":")
-                ok = hmac.compare_digest(u, USER) and hmac.compare_digest(p, PASS)
-            except Exception:  # noqa: BLE001
-                ok = False
+        ok = hmac.compare_digest(u, USER) and hmac.compare_digest(p, PASS)
         if not ok:
             with LOCK:
                 AUTH_FAILS.setdefault(ip, []).append(now)
         return ok, False
 
-    def require_auth(self):
+    def authed(self):
+        if self.cookie_session():
+            return True, False
+        h = self.headers.get("Authorization", "")
+        if h.startswith("Basic "):
+            try:
+                raw = base64.b64decode(h[6:]).decode("utf-8")
+                u, _, p = raw.partition(":")
+            except Exception:  # noqa: BLE001
+                return False, False
+            return self.cred_check(u, p)
+        return False, False
+
+    def require_auth(self, page=False):
         ok, limited = self.authed()
         if limited:
-            self.send_json(429, {"ok": False, "error": "demasiados intentos"})
+            if page:
+                self.redirect("/login?e=limit")
+            else:
+                self.send_json(429, {"ok": False, "error": "demasiados intentos"})
             return False
         if not ok:
-            self.send_response(401)
-            self.send_header("WWW-Authenticate", 'Basic realm="Easy file share"')
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+            if page:
+                nxt = urllib.parse.quote(self.path, safe="")
+                self.redirect("/login?next=" + nxt)
+            else:
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Basic realm="Easy file share"')
+                self.send_header("Content-Length", "0")
+                self.end_headers()
             return False
         return True
+
+    def handle_form_login(self):
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            n = 0
+        raw = self.rfile.read(min(max(n, 0), 4096)).decode("utf-8", "ignore")
+        qs = urllib.parse.parse_qs(raw)
+        u = (qs.get("user") or [""])[0]
+        pw = (qs.get("pass") or [""])[0]
+        nxt = (qs.get("next") or ["/"])[0]
+        if not nxt.startswith("/") or nxt.startswith("//"):
+            nxt = "/"
+        ok, limited = self.cred_check(u, pw)
+        if limited:
+            self.redirect("/login?e=limit")
+            return
+        if not ok:
+            log(f"login fallido ip={self.client_ip()}")
+            self.redirect("/login?e=bad&next=" + urllib.parse.quote(nxt, safe=""))
+            return
+        token = secrets.token_urlsafe(32)
+        with LOCK:
+            SESSIONS[token] = time.time() + SESSION_TTL
+        save_sessions()
+        self.send_response(303)
+        self.send_header("Location", nxt)
+        self.send_header(
+            "Set-Cookie",
+            f"efs_session={token}; Path=/; Max-Age={SESSION_TTL}; HttpOnly; Secure; SameSite=Lax",
+        )
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        log(f"login ok ip={self.client_ip()}")
 
     def body_json(self):
         try:
@@ -237,7 +344,28 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/healthz":
             self.send_text(200, "ok")
             return
-        if not self.require_auth():
+        if path == "/login":
+            if self.cookie_session():
+                self.redirect("/")
+                return
+            self.send_page("login.html")
+            return
+        if path == "/logout":
+            token = self.cookie_token()
+            if token:
+                with LOCK:
+                    SESSIONS.pop(token, None)
+                save_sessions()
+            self.send_response(303)
+            self.send_header("Location", "/login")
+            self.send_header(
+                "Set-Cookie", "efs_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"
+            )
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        is_page = path in PAGES or path == "/api/download"
+        if not self.require_auth(page=is_page):
             return
         if path in PAGES:
             self.send_page(PAGES[path])
@@ -366,9 +494,12 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- POST ----------
     def do_POST(self):
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/login":
+            self.handle_form_login()
+            return
         if not self.require_auth():
             return
-        path = urllib.parse.urlparse(self.path).path
         if path != "/api/init":
             self.send_json(404, {"ok": False, "error": "no existe"})
             return
@@ -580,6 +711,7 @@ def main():
     if not USER or not PASS:
         log("ERROR: faltan BUZON_USER / BUZON_PASS")
         sys.exit(2)
+    load_sessions()
     log(
         f"escuchando en :{PORT} subidas={DEST} compartir={SHARE} "
         f"libre={human(free_bytes())} min_free={human(MIN_FREE)}"
