@@ -4,11 +4,14 @@
 
 - **Cola de subidas en el navegador, de 3 en 3**: los ficheros en cola no llaman al servidor hasta
   que les toca; «En cola (4.º)», pausar libera el hueco, reanudar entra delante, y botones
-  «Pausar todas», «Reanudar todas» y «Cancelar cola». Cancelar algo en cola no llama al servidor
-  (si ya tenía un parcial, se borra también). Un fallo libera su hueco y no para al resto.
+  «Pausar todas», «Reanudar todas» y «Cancelar cola». Quitar de la cola lo que aún no ha empezado
+  no llama al servidor; cancelar una pausada con parcial borra también lo enviado. Un fallo libera
+  su hueco y no para al resto.
 - **Telegram con un solo bot**: `TG_TOKEN` sirve para los avisos y para los comandos. Se eliminan
-  `BOT_TOKEN`, `BOT_CHATS` y `TG_CHAT`; el primer chat privado que escribe al bot queda registrado
-  en `data/config.json` (`tg_chat`) como destino de avisos y único chat autorizado.
+  `BOT_TOKEN`, `BOT_CHATS` y `TG_CHAT`; el primer chat privado que manda `/start` al bot queda
+  registrado en `data/config.json` (`tg_chat`) como destino de avisos y único chat autorizado. Los
+  mensajes anteriores al arranque se descartan; si al actualizar existe la antigua `TG_CHAT`, se
+  migra una sola vez. Si `config.json` está corrupto no se registra ningún chat.
 
 ## 1.0 (2026-12-23)
 

@@ -675,20 +675,38 @@ def bot_keyboard():
 CONFIG_PATH = os.path.join(DATA, "config.json")
 
 
-def _cfg_read():
+def _cfg_load():
+    """Devuelve (dict, ok): ok=False si el fichero existe pero no se puede leer o está corrupto."""
     try:
         with open(CONFIG_PATH) as f:
             d = json.load(f)
-        return d if isinstance(d, dict) else {}
+        return (d if isinstance(d, dict) else {}), True
+    except FileNotFoundError:
+        return {}, True
     except Exception:  # noqa: BLE001
-        return {}
+        return {}, False
+
+
+_CFG_BAD_LOGGED = [False]
+
+
+def _cfg_read():
+    d, ok = _cfg_load()
+    if not ok and not _CFG_BAD_LOGGED[0]:
+        _CFG_BAD_LOGGED[0] = True
+        log("config.json ilegible o corrupto: no se modifica ni se registra el chat hasta arreglarlo")
+    return d
 
 
 def _cfg_write(k, v):
     with SESSION_IO_LOCK:
-        d = _cfg_read()
+        d, ok = _cfg_load()
+        if not ok:
+            log("config.json ilegible o corrupto: no se guarda el cambio")
+            return False
         d[k] = v
         _write_json_600(CONFIG_PATH, d)
+        return True
 
 
 def tg_chat():
@@ -697,8 +715,8 @@ def tg_chat():
     return str(v) if v not in (None, "") else ""
 
 
-def claim_chat(chat_obj, from_id):
-    """Registra el primer chat privado que escribe al bot. Devuelve True si lo ha registrado."""
+def claim_chat(chat_obj, from_id, who=""):
+    """Registra el primer chat privado que escribe /start al bot. Devuelve True si lo ha registrado."""
     if tg_chat():
         return False
     chat_obj = chat_obj or {}
@@ -707,8 +725,9 @@ def claim_chat(chat_obj, from_id):
     cid = str(chat_obj.get("id", ""))
     if not cid or (from_id is not None and str(from_id) != cid):
         return False
-    _cfg_write("tg_chat", cid)
-    log(f"telegram: chat registrado ({cid}); será el destino de los avisos y el único autorizado")
+    if not _cfg_write("tg_chat", cid):
+        return False
+    log(f"telegram: chat registrado ({cid}{', ' + who if who else ''}); será el destino de los avisos y el único autorizado")
     return True
 
 
@@ -834,7 +853,12 @@ def bot_handle_message(msg):
     text = (msg.get("text") or "").strip()
     if not text:
         return
-    first = not tg_chat() and claim_chat(chat_obj, (msg.get("from") or {}).get("id"))
+    frm = msg.get("from") or {}
+    # Solo /start reclama el chat la primera vez: un mensaje suelto o reenviado no lo hace.
+    is_start = text.split()[0].split("@")[0].lower() == "/start" if text else False
+    first = not tg_chat() and is_start and claim_chat(
+        chat_obj, frm.get("id"), str(frm.get("username") or frm.get("first_name") or "")
+    )
     if not bot_chat_ok(chat_obj, (msg.get("from") or {}).get("id")):
         if chat_obj.get("type") and chat_obj.get("type") != "private":
             log(f"bot: ignorado mensaje de chat {chat_obj.get('type')} (solo chat personal)")
@@ -923,14 +947,14 @@ def bot_handle_callback(cb):
     chat_obj = (cb.get("message") or {}).get("chat", {}) or {}
     chat = str(chat_obj.get("id", ""))
     mid = (cb.get("message") or {}).get("message_id")
-    try:
-        tg_call("answerCallbackQuery", {"callback_query_id": cb.get("id", "")})
-    except Exception:  # noqa: BLE001
-        pass
     if not bot_chat_ok(chat_obj, (cb.get("from") or {}).get("id")):
         if chat_obj.get("type") and chat_obj.get("type") != "private":
             log(f"bot: ignorado botón de chat {chat_obj.get('type')} (solo chat personal)")
         return
+    try:
+        tg_call("answerCallbackQuery", {"callback_query_id": cb.get("id", "")})
+    except Exception:  # noqa: BLE001
+        pass
     data = cb.get("data", "")
     if data == "in:c":
         BOT_PENDING.pop(chat, None)
@@ -979,6 +1003,20 @@ def bot_loop():
             offset = int(f.read().strip() or 0)
     except Exception:  # noqa: BLE001
         pass
+    if offset == 0:
+        # Descarta los mensajes anteriores al arranque: un mensaje viejo no debe reclamar el chat.
+        try:
+            r = tg_call("getUpdates", {"offset": -1, "timeout": 0}, timeout=15)
+            res = r.get("result") or [] if isinstance(r, dict) else []
+            if res:
+                offset = max(int(u["update_id"]) for u in res) + 1
+                tmp = TG_OFFSET_FILE + ".tmp"
+                with open(tmp, "w") as f:
+                    f.write(str(offset))
+                os.replace(tmp, TG_OFFSET_FILE)
+                log(f"telegram: descartados mensajes anteriores al arranque (offset {offset})")
+        except Exception as e:  # noqa: BLE001
+            log(f"telegram: no se pudieron descartar mensajes pendientes: {scr(e)[:120]}")
     log("bot de Telegram activo (polling)")
     while True:
         try:
@@ -998,7 +1036,7 @@ def bot_loop():
                 try:
                     bot_handle_update(u)
                 except Exception as e:  # noqa: BLE001
-                    log(f"tg comando falló: {e}")
+                    log(f"tg comando falló: {scr(e)}")
             try:
                 tmp = TG_OFFSET_FILE + ".tmp"
                 with open(tmp, "w") as f:
@@ -1960,9 +1998,14 @@ def main():
         f"libre={human(free_bytes())} min_free={human(MIN_FREE)}"
     )
     if TG_TOKEN:
+        # Migración desde 1.0: si venía TG_CHAT en el entorno y no hay chat guardado, se conserva.
+        legacy_chat = os.environ.get("TG_CHAT", "").strip().split(",")[0].strip()
+        if legacy_chat and not tg_chat():
+            if _cfg_write("tg_chat", legacy_chat):
+                log("telegram: chat migrado desde la antigua variable TG_CHAT")
         threading.Thread(target=bot_loop, daemon=True).start()
         if not tg_chat():
-            log("bot de Telegram activo: esperando el primer mensaje privado para registrar el chat")
+            log("bot de Telegram activo: escribe /start al bot en privado para registrar el chat")
     fix_data_perms()
     migrate_legacy_metas()
     cleanup_orphans()

@@ -20,7 +20,8 @@ descarga termina, así sabes cuándo apagarlo.
 - **Avisos**: mensaje de Telegram al terminar cada subida y cada descarga.
 - **Credenciales aleatorias**: al primer arranque se generan usuario y contraseña aleatorios, se
   guardan en `data/creds.json` (600) (contraseña de 16 caracteres, con letras, números y símbolos
-  como . ? ¿ ! * + _ -) y se muestran en el log del contenedor (`docker logs`).
+  como . ? ¿ ! * + _ -). La contraseña no se imprime en el log (solo el usuario): se consulta con
+  `/credenciales` por Telegram o en `data/creds.json`.
 - **Control por Telegram**: bot propio que responde a `/credenciales` (verlas), `/cambiar`
   (botones: nombre de usuario, contraseña, ambos aleatorios, cerrar) y, para ponerlas a mano,
   `/usuario <nombre>` y `/password <contraseña>`. Al cambiarlas se cierran las sesiones abiertas.
@@ -54,9 +55,14 @@ Mientras sube se ve el porcentaje, cuánto falta y a qué velocidad va:
 
 ![Subiendo](docs/subiendo.png)
 
+Se pueden elegir **varios archivos**: se suben de 3 en 3. Los que esperan muestran «En cola (n.º)»;
+cada uno se puede pausar (deja su hueco libre) o quitar de la cola, y los botones de arriba
+«Pausar todas», «Reanudar todas» y «Cancelar cola» actúan sobre toda la lista. Reanudar devuelve el
+archivo al principio de la cola. Un archivo que falla libera su hueco y no para al resto.
+
 Se puede **pausar** y continuar más tarde, incluso después de cerrar el navegador o reiniciar el
-contenedor: el servidor reconoce el archivo por su nombre, tamaño y huella del primer trozo, y
-sigue desde el último byte confirmado.
+contenedor: el navegador identifica el archivo (nombre, tamaño y fecha de modificación) y el
+servidor sigue desde el último byte confirmado.
 
 ![Pausa](docs/pausa.png)
 
@@ -150,10 +156,9 @@ los avisos; en ese momento lo registra y lo muestra en el log.
 | `GET /login` · `POST /login` · `GET /logout` | Página de acceso, validación y cierre de sesión |
 | `GET /` | Portada con las dos opciones |
 | `GET /subir` · `GET /descargar` | Páginas de subida y descarga |
-| `GET /api/me` | Usuario actual (para la cabecera) |
+| `GET /api/me` | Límites de la sesión: `max_chunk`, `max_file`, `min_free` |
 | `POST /api/init` | Abre una subida (o devuelve el offset de una ya empezada con la misma huella) |
 | `PATCH /api/upload/<id>` + `X-Upload-Offset` | Añade un trozo; al completar, guarda con nombre único |
-| `GET /api/upload/<id>` | Offset actual de una subida (reanudar tras recargar) |
 | `DELETE /api/file?name=<nombre>` | Borra una subida terminada (nunca si está en curso) |
 | `GET /api/files` | Lista de archivos compartidos |
 | `GET /api/download?f=<ruta>` | Descarga (200 o 206 por rango; un solo rango, multi se sirve entero) |
@@ -162,7 +167,8 @@ los avisos; en ese momento lo registra y lo muestra en el log.
 
 El flujo de una subida es: `POST /api/init` con `{name, size, fingerprint}` → respuesta con `id`
 y `offset` (si ya había una igual a medias, ese `offset` es por dónde seguir) → repetir
-`PATCH /api/upload/<id>` con `X-Upload-Offset` y el trozo en el cuerpo hasta completar → `204`.
+`PATCH /api/upload/<id>` con `X-Upload-Offset` y el trozo en el cuerpo hasta completar → `200`
+con `{ok, id, offset, done, filename, name}` (si `done` es `true`, el archivo ya está en el NAS).
 El servidor escribe en `UPLOAD_PATH/.entrada-tmp/<id>.part` y al terminar renombra dentro de la
 misma carpeta (operación atómica; si `UPLOAD_PATH` y `DATA_DIR` están en discos distintos, copia).
 
@@ -229,7 +235,8 @@ cruce sistemas de ficheros.
   el contenedor los ve en solo lectura; revisa permisos (`PUID`/`PGID`).
 - **El proxy no envía la IP real**: pon `TRUST_PROXY=1` y asegúrate de que el proxy manda
   `X-Forwarded-For` y `X-Forwarded-Proto`.
-- **La subida se corta y no reanuda**: debe ser el mismo archivo (nombre, tamaño y primer trozo);
+- **La subida se corta y no reanuda**: debe ser el mismo archivo (mismo nombre, tamaño y fecha de
+  modificación; si se edita o se copia cambia la fecha);
   si las credenciales cambiaron, las subidas anteriores dejan de reanudarse a propósito.
 
 ## Desarrollo

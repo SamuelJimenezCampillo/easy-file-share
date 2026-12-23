@@ -125,6 +125,7 @@ const list = document.getElementById('files');
 
 let dialogOpen = false;
 function askDialog(title, msg, okText, showCancel = true) {
+  if (dialogOpen) return Promise.resolve(false);
   return new Promise(resolve => {
     const dlg = document.getElementById('dlg');
     document.getElementById('dlgt').textContent = title;
@@ -155,6 +156,21 @@ function askDialog(title, msg, okText, showCancel = true) {
 const items = [];
 const activeSet = new Set();     // items con un hueco de la cola ocupado
 const waiters = [];              // items esperando hueco, en orden
+function wakeItem(it) { if (it.wake) { const w = it.wake; it.wake = null; w(); } }
+// Espera que se corta antes si el item se pausa o se cancela.
+function stopWait(it, ms) {
+  return new Promise(resolve => {
+    let done = false;
+    const end = () => {
+      if (done) return;
+      done = true; clearTimeout(t);
+      if (it.wake === end) it.wake = null;
+      resolve();
+    };
+    const t = setTimeout(end, ms);
+    it.wake = end;
+  });
+}
 
 function pumpSlots() {
   while (activeSet.size < MAX_PARALLEL && waiters.length) {
@@ -169,6 +185,7 @@ function acquireSlot(it, priority) {
     const w = { it, resolve };
     if (priority) waiters.unshift(w); else waiters.push(w);
     pumpSlots();
+    refresh();
   });
 }
 function releaseSlot(it) {
@@ -191,19 +208,22 @@ function updateWarn() {
 
 // Resumen de la cola y botones globales
 function refresh() {
-  let q = 0;
+  // Posición real en la cola (los reanudados van delante)
+  const pos = new Map(waiters.map((w, i) => [w.it, i + 1]));
+  let fallback = 0;
   for (const it of items) {
     if (it.state === 'queued') {
-      q++;
-      it.pct.textContent = '—';
-      it.bar.style.width = '0%';
-      it.meta.textContent = 'En cola (' + q + '.º)';
+      const n = pos.get(it) || (fallback++ + 1);
+      it.meta.textContent = 'En cola (' + n + '.º)';
+      if (!it.started) { it.pct.textContent = '—'; it.bar.style.width = '0%'; }
     }
   }
   const c = { running: 0, queued: 0, paused: 0, done: 0, error: 0 };
   for (const it of items) if (it.state in c) c[it.state]++;
+  const pausedNoId = items.filter(x => x.state === 'paused' && !x.id).length;
+  const total = c.running + c.queued + c.paused;
   const parts = [];
-  if (c.running) parts.push('Subiendo ' + c.running + ' de ' + items.filter(x => x.state !== 'cancelled').length);
+  if (c.running) parts.push('Subiendo ' + c.running + ' de ' + total);
   if (c.queued) parts.push('En cola ' + c.queued);
   if (c.paused) parts.push('En pausa ' + c.paused);
   if (c.done) parts.push('Listas ' + c.done);
@@ -212,7 +232,8 @@ function refresh() {
   document.getElementById('qsum').hidden = parts.length === 0;
   document.getElementById('btnPauseAll').hidden = (c.running + c.queued) === 0;
   document.getElementById('btnResumeAll').hidden = c.paused === 0;
-  document.getElementById('btnCancelQueue').hidden = c.queued === 0;
+  // Cancelar cola incluye las pausadas que aún no habían empezado a subir
+  document.getElementById('btnCancelQueue').hidden = (c.queued + pausedNoId) === 0;
 }
 
 document.getElementById('btnPauseAll').addEventListener('click', () => {
@@ -224,7 +245,9 @@ document.getElementById('btnResumeAll').addEventListener('click', () => {
   for (const it of items) if (it.paused && !it.cancelled) resumeItem(it);
 });
 document.getElementById('btnCancelQueue').addEventListener('click', () => {
-  for (const it of items) if (it.state === 'queued') cancelQueued(it, true);
+  for (const it of items) {
+    if (it.state === 'queued' || (it.state === 'paused' && !it.id)) cancelQueued(it, true);
+  }
   updateWarn();
 });
 
@@ -273,6 +296,9 @@ async function api(path, opts) {
 }
 
 function addItem(file) {
+  const fp = file.name + '|' + file.size + '|' + file.lastModified;
+  const dup = items.find(x => x.fp === fp && x.state !== 'done' && x.state !== 'error' && x.state !== 'cancelled');
+  if (dup) { dup.li.scrollIntoView({ block: 'nearest' }); return null; }
   const li = document.createElement('li');
   li.className = 'item';
   li.innerHTML = `
@@ -289,6 +315,7 @@ function addItem(file) {
     file, li,
     pct: li.querySelector('.pct'), bar: li.querySelector('.bar > div'),
     meta: li.querySelector('.meta'), acts: li.querySelector('.acts'),
+    fp, started: false, pauseSeq: 0, wake: null,
     state: 'queued', paused: false, front: false, cancelled: false,
     id: null, xhr: null, finalName: null
   };
@@ -311,7 +338,7 @@ function setProgress(it, done) {
 function fail(it, err) {
   if (it.cancelled) return;
   it.state = 'error';
-  it.li.classList.add('err');
+  it.li.classList.add('done', 'err');
   it.meta.textContent = 'Error: ' + err.message + ' — vuelve a elegir el archivo para continuar';
   it.pct.textContent = '—';
   it.acts.remove();
@@ -322,6 +349,8 @@ function pauseItem(it) {
   if (it.cancelled || it.paused || it.finalName) return;
   if (it.state !== 'queued' && it.state !== 'running') return;
   it.paused = true;
+  it.pauseSeq = (it.pauseSeq || 0) + 1;
+  wakeItem(it);
   dropWaiter(it);
   setPauseLabel(it, true);
   if (it.xhr) { try { it.xhr.abort(); } catch (e) {} }
@@ -334,6 +363,7 @@ function pauseItem(it) {
 function resumeItem(it) {
   if (!it.paused) return;
   it.paused = false;
+  it.state = 'queued';
   it.front = true;   // al reanudar tiene prioridad en la cola
   setPauseLabel(it, false);
   it.meta.textContent = 'En cola…';
@@ -351,6 +381,7 @@ function cancelQueued(it, silent) {
   if (it.state !== 'queued' && (it.state !== 'paused' || it.id)) return;
   it.cancelled = true;
   it.paused = true;
+  wakeItem(it);
   dropWaiter(it);
   const id = it.id;
   it.id = null;
@@ -373,22 +404,19 @@ function cancelQueued(it, silent) {
 
 async function cancelUpload(it) {
   if (it.cancelled || it.finalName) return;
-  if (it.state === 'queued' || (it.state === 'paused' && !it.id)) {
-    const okQ = await askDialog(
-      'Quitar de la cola',
-      '¿Quitar "' + it.file.name + '" de la cola?\n' +
-        (it.id ? 'Se borrará también lo que ya se hubiera enviado.' : 'No se ha enviado nada todavía.'),
-      'Sí, quitar'
-    );
-    if (okQ) cancelQueued(it, false);
-    return;
-  }
-  const okCancel = await askDialog(
-    'Cancelar subida',
-    '¿Cancelar la subida de "' + it.file.name + '"?\nSe borrará del NAS lo que ya se había enviado.',
-    'Sí, cancelar'
+  const queuedLike = it.state === 'queued' || (it.state === 'paused' && !it.id);
+  const ok = await askDialog(
+    queuedLike ? 'Quitar de la cola' : 'Cancelar subida',
+    queuedLike
+      ? '¿Quitar "' + it.file.name + '" de la cola?\n' +
+        (it.id ? 'Se borrará también lo que ya se hubiera enviado.' : 'No se ha enviado nada todavía.')
+      : '¿Cancelar la subida de "' + it.file.name + '"?\nSe borrará del NAS lo que ya se había enviado.',
+    queuedLike ? 'Sí, quitar' : 'Sí, cancelar'
   );
-  if (!okCancel) return;
+  if (!ok) return;
+  // Pudo terminar o cambiar de estado mientras el diálogo estaba abierto
+  if (it.cancelled || it.finalName || it.state === 'done' || it.state === 'error') return;
+  if (it.state === 'queued' || (it.state === 'paused' && !it.id)) { cancelQueued(it, false); return; }
   it.cancelled = true;
   it.paused = false;
   it.state = 'cancelled';
@@ -397,7 +425,6 @@ async function cancelUpload(it) {
   it.pct.textContent = '—';
   it.bar.style.width = '0%';
   it.acts.remove();
-  it.finalName = null;
   if (it.id) {
     it.meta.textContent = 'Cancelando y borrando lo enviado…';
     try {
@@ -463,27 +490,41 @@ function sendChunk(it, id, blob, offset, onProgress) {
 async function uploadFile(it) {
   if (it.paused || it.cancelled) return it.cancelled ? 'cancelled' : 'paused';
   const file = it.file;
+  const seq = it.pauseSeq || 0;   // cambia al pausar: invalida el trabajo en curso
+  const stopped = () => it.paused || (it.pauseSeq || 0) !== seq;
+  const stopRes = () => (it.cancelled ? 'cancelled' : 'paused');
   it.meta.textContent = 'Preparando…';
   const fp = file.name + '|' + file.size + '|' + file.lastModified;
-  const init = await api('/api/init', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: file.name, size: file.size, fingerprint: fp })
-  });
+  let init = null;
+  for (let n = 0; !init; n++) {
+    try {
+      init = await api('/api/init', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: file.name, size: file.size, fingerprint: fp })
+      });
+    } catch (e) {
+      if (e.status !== 409 || n >= 6) throw e;
+      // Choque con la misma fingerprint en otra pestaña: esperar a que caduque su reserva
+      await stopWait(it, 700 * (n + 1));
+      if (it.cancelled || stopped()) return stopRes();
+    }
+  }
   const id = init.id;
   let offset = init.offset;
   it.id = id;
+  it.started = true;
   if (it.cancelled) {
     try { await api('/api/upload/' + id, { method: 'DELETE' }); } catch (e) {}
     return 'cancelled';
   }
-  if (it.paused) return 'paused';
+  if (stopped()) return stopRes();
   if (offset > 0) it.meta.textContent = 'Reanudando desde ' + fmt(offset) + '…';
   let speed = 0, lastT = performance.now(), lastBytes = offset;
 
   while (true) {
     if (it.cancelled) return 'cancelled';
-    if (it.paused) {
+    if (stopped()) {
       it.meta.textContent = 'Pausada — pulsa Reanudar para seguir (caduca a las 24 h)';
       return 'paused';
     }
@@ -506,14 +547,12 @@ async function uploadFile(it) {
           }
         });
       } catch (e) {
-        if (it.cancelled) return 'cancelled';
-        if (it.paused) return 'paused';
+        if (it.cancelled || stopped()) return stopRes();
         attempt++;
         if (attempt > 8) throw e;
         it.meta.textContent = e.message + ' — reintentando (' + attempt + ')…';
-        await sleep(1500 * attempt);
-        if (it.cancelled) return 'cancelled';
-        if (it.paused) return 'paused';
+        await stopWait(it, 1500 * attempt);
+        if (it.cancelled || stopped()) return stopRes();
       }
     }
     offset = res.offset;
