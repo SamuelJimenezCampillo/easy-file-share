@@ -102,7 +102,7 @@ docker compose stop
 - Lo que suben cae en `UPLOAD_PATH`.
 - Al parar el contenedor, el proxy devuelve una página de "servicio desactivado" en vez de un error.
   Con `restart: unless-stopped`, un reinicio del servidor no lo vuelve a encender.
-- Versión y salud: `curl http://127.0.0.1:8095/healthz` responde `ok 1.1.0` sin pedir credenciales.
+- Versión y salud: `curl http://127.0.0.1:8095/healthz` responde `ok 1.1.1` sin pedir credenciales.
   El historial de cambios está en [CHANGELOG.md](CHANGELOG.md).
 
 ### Variables de entorno
@@ -162,7 +162,7 @@ los avisos; en ese momento lo registra y lo muestra en el log.
 | `DELETE /api/file?name=<nombre>` | Borra una subida terminada (nunca si está en curso) |
 | `GET /api/files` | Lista de archivos compartidos |
 | `GET /api/download?f=<ruta>` | Descarga (200 o 206 por rango; un solo rango, multi se sirve entero) |
-| `GET /healthz` | Salud, sin autenticación (`ok 1.1.0`) |
+| `GET /healthz` | Salud, sin autenticación (`ok 1.1.1`) |
 | `HEAD` en cualquier ruta | Como `GET` pero sin cuerpo |
 
 El flujo de una subida es: `POST /api/init` con `{name, size, fingerprint}` → respuesta con `id`

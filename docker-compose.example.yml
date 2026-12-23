@@ -1,7 +1,7 @@
 services:
   easyfileshare:
     build: .
-    image: easy-file-share:1.1.0
+    image: easy-file-share:1.1.1
     container_name: easy-file-share
     restart: unless-stopped
     user: "${PUID}:${PGID}"

@@ -24,7 +24,7 @@ import urllib.request
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 PORT = int(os.environ.get("PORT", "8080"))
 DEST = os.environ.get("DEST_DIR", "/destino")
 DATA = os.environ.get("DATA_DIR", "/data")
@@ -802,7 +802,7 @@ def bot_help():
         "/credenciales — ver el nombre de usuario y la contraseña\n"
         "/cambiar — abrir el menú para cambiar el nombre de usuario y/o la contraseña\n"
         "/usuario — cambiar el nombre de usuario (te pido el nuevo después; 3-32: letras, números, . _ -)\n"
-        "/password — cambiar la contraseña (te pido la nueva después; 8-64, sin espacios; también /contraseña)\n"
+        "/password — cambiar la contraseña (te pido la nueva después; 8-64, sin espacios; también /clave)\n"
         "/parciales — qué hacer con las subidas a medias al parar el contenedor (borrarlas o conservarlas)\n\n"
         "Al cambiar las credenciales se cierran las sesiones abiertas.\n"
         "Puedes cerrar el menú de botones con ✖️ Cerrar."
@@ -932,7 +932,7 @@ def bot_handle_message(msg):
             bot_error(chat, "Argumento no válido", "Uso: /parciales borrar  o  /parciales conservar")
         else:
             tg_send(chat, partials_text(), partials_keyboard(), parse_mode="HTML")
-    elif cmd in ("/password", "/pass", "/clave", "/contraseña", "/contrasena"):
+    elif cmd in ("/password", "/pass", "/clave", "/contraseña", "/contrasena", "/contrase"):
         if not arg:
             ask_pending(chat, "pass")
             return

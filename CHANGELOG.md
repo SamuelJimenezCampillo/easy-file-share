@@ -1,5 +1,12 @@
 # Cambios
 
+## 1.1.1 (2026-12-23)
+
+- **Ayuda del bot**: la línea de `/password` recomendaba `/contraseña`, pero Telegram corta los
+  comandos en la «ñ»: el enlace azul enviaba `/contrase` y el bot respondía «No conozco ese comando».
+  La ayuda ahora indica `/clave` (todo ASCII) y el bot acepta `/contrase` por si queda algún mensaje
+  antiguo con ese enlace.
+
 ## 1.1.0 (2026-12-23)
 
 - **Cola de subidas en el navegador, de 3 en 3**: los ficheros en cola no llaman al servidor hasta
