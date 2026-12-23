@@ -3,6 +3,7 @@
 import base64
 import errno
 import hmac
+import html
 import json
 import os
 import re
@@ -251,10 +252,12 @@ def tg_call(method, params=None, timeout=40):
         return json.loads(r.read().decode())
 
 
-def tg_send(chat, text, keyboard=None, message_id=None):
+def tg_send(chat, text, keyboard=None, message_id=None, parse_mode=None):
     params = {"chat_id": chat, "text": text}
     if keyboard:
         params["reply_markup"] = keyboard
+    if parse_mode:
+        params["parse_mode"] = parse_mode
     method = "sendMessage"
     if message_id:
         method = "editMessageText"
@@ -281,6 +284,10 @@ def bot_keyboard():
             [{"text": "✖️ Cerrar", "callback_data": "c:x"}],
         ]
     }
+
+
+def bot_error(chat, title, detail):
+    tg_send(chat, f"❌ <b>{html.escape(title)}</b>\n{html.escape(detail)}", parse_mode="HTML")
 
 
 def user_error(arg):
@@ -345,19 +352,19 @@ def bot_handle_message(msg):
     elif cmd == "/usuario":
         err = user_error(arg)
         if err:
-            tg_send(chat, "No se ha cambiado el nombre de usuario. " + err)
+            bot_error(chat, "No se ha cambiado el nombre de usuario", err)
             return
         change_creds(user=arg)
         tg_send(chat, "Nombre de usuario cambiado\n" + creds_text())
     elif cmd in ("/password", "/pass", "/clave", "/contraseña", "/contrasena"):
         err = pass_error(arg)
         if err:
-            tg_send(chat, "No se ha cambiado la contraseña. " + err)
+            bot_error(chat, "No se ha cambiado la contraseña", err)
             return
         change_creds(password=arg)
         tg_send(chat, "Contraseña cambiada\n" + creds_text())
     else:
-        tg_send(chat, "No conozco ese comando.\n\n" + bot_help())
+        bot_error(chat, "No conozco ese comando", "Escribe /ayuda para ver los comandos disponibles.")
 
 
 def bot_handle_callback(cb):
