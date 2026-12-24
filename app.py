@@ -24,7 +24,7 @@ import urllib.request
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 PORT = int(os.environ.get("PORT", "8080"))
 DEST = os.environ.get("DEST_DIR", "/destino")
 DATA = os.environ.get("DATA_DIR", "/data")
@@ -539,13 +539,20 @@ def cleanup_orphans():
     return gone
 
 
+def _ignored(name):
+    """Ficheros/carpetas de metadatos que no son compartibles: ocultos del sistema
+    (empiezan por punto), los stream indexados de Synology (`@eaDir`, `@...`) y
+    la papelera `#recycle`."""
+    return name.startswith((".", "@")) or name.lower() == "#recycle"
+
+
 def list_shared():
     out = []
     base = os.path.abspath(SHARE)
     for root, dirs, files in os.walk(base):
-        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        dirs[:] = sorted(d for d in dirs if not _ignored(d))
         for fn in sorted(files):
-            if fn.startswith("."):
+            if _ignored(fn):
                 continue
             p = os.path.join(root, fn)
             if os.path.islink(p) or not os.path.isfile(p):
@@ -565,6 +572,8 @@ def list_shared():
 def resolve_shared(rel):
     """Devuelve la ruta real de un fichero de /compartir o None si no es válido."""
     if not rel or rel.startswith("/") or "\x00" in rel:
+        return None
+    if any(_ignored(part) for part in rel.split("/")):
         return None
     base = os.path.realpath(SHARE)
     p = os.path.realpath(os.path.join(base, rel))

@@ -1,5 +1,13 @@
 # Cambios
 
+## 1.3.1 (2026-12-24)
+
+- **Arreglado el listado duplicado en `/descargar` cuando `/compartir` está en un NAS Synology**:
+  se ignoran `@eaDir` (los stream indexados `…@SynoEAStream` que crea DSM), los ficheros y carpetas
+  ocultos y `#recycle`; esas rutas tampoco se pueden pedir por nombre en `/api/download`. Antes cada
+  episodio salía dos veces: el `.mkv` y su `@SynoEAStream` de 173 bytes. Prueba nueva en
+  `tests/test_list_shared.py`.
+
 ## 1.3.0 (2026-12-24)
 
 - **Panel de administración web en `/admin` (opcional)**: lo mismo que hasta ahora solo se podía
