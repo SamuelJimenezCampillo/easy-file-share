@@ -1451,7 +1451,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not ok:
             log(f"login admin fallido ip={self.client_ip()}")
-            self.send_json(401, {"ok": False, "error": "usuario o contraseña de administración incorrectos"})
+            self.send_json(401, {"ok": False, "error": "usuario o contraseña incorrectos"})
             return
         token = secrets.token_urlsafe(32)
         with LOCK:
@@ -1472,7 +1472,7 @@ class Handler(BaseHTTPRequestHandler):
     def require_admin(self, mutation=False):
         """True si hay sesión admin (y, en mutaciones, origen y token CSRF válidos)."""
         if not self.admin_session():
-            self.send_json(401, {"ok": False, "error": "sesión de administración no iniciada"})
+            self.send_json(401, {"ok": False, "error": "sin sesión"})
             return False
         if mutation:
             if not self.same_origin(require_header=True):
@@ -1525,10 +1525,10 @@ class Handler(BaseHTTPRequestHandler):
         elif action == "set_partials":
             wipe = data.get("wipe")
             if not isinstance(wipe, bool):
-                self.send_json(400, {"ok": False, "error": "falta si borrar o conservar las subidas a medias"})
+                self.send_json(400, {"ok": False, "error": "falta wipe"})
                 return
             if not _cfg_write("wipe_partials_on_stop", wipe):
-                self.send_json(500, {"ok": False, "error": "no se pudo guardar: data/config.json no se puede leer o está corrupto"})
+                self.send_json(500, {"ok": False, "error": "no se pudo guardar (config.json ilegible)"})
                 return
             log(f"panel admin: al parar {'se borran' if wipe else 'se conservan'} las subidas a medias")
         else:
