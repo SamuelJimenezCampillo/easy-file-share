@@ -14,6 +14,11 @@ services:
       MAX_CONNS: "${MAX_CONNS:-64}"
       MAX_CONNS_IP: "${MAX_CONNS_IP:-16}"
       WIPE_PARTIALS_ON_STOP: "${WIPE_PARTIALS_ON_STOP:-1}"
+      # Panel de administración web (/admin), opcional: 1 lo enciende.
+      # Usuario y contraseña solo son obligatorios si está encendido.
+      ADMIN_PANEL_ENABLED: "${ADMIN_PANEL_ENABLED:-0}"
+      ADMIN_USERNAME: "${ADMIN_USERNAME:-}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
     ports:
       - "127.0.0.1:8095:8080"
     volumes:

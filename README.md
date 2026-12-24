@@ -21,13 +21,18 @@ descarga termina, así sabes cuándo apagarlo.
 - **Credenciales aleatorias**: al primer arranque se generan usuario y contraseña aleatorios, se
   guardan en `data/creds.json` (600) (contraseña de 16 caracteres, con letras, números y símbolos
   como . ? ¿ ! * + _ -). La contraseña no se imprime en el log (solo el usuario): se consulta con
-  `/credenciales` por Telegram o en `data/creds.json`.
+  `/credenciales` por Telegram, en el panel `/admin` si está encendido, o en `data/creds.json`.
 - **Control por Telegram**: bot propio que responde a `/credenciales` (verlas), `/cambiar`
   (botones: nombre de usuario, contraseña, ambos aleatorios, cerrar) y, para ponerlas a mano,
   `/usuario <nombre>` y `/password <contraseña>`. Al cambiarlas se cierran las sesiones abiertas.
+- **Panel de administración web (opcional)**: en `/admin`, con login propio, lo mismo que el bot
+  de Telegram (ver y cambiar credenciales a mano o aleatorias, y `/parciales`), por si no quieres
+  usar Telegram. Apagado por defecto: se enciende en el docker compose con
+  `ADMIN_PANEL_ENABLED=1` y solo entonces hacen falta `ADMIN_USERNAME` y `ADMIN_PASSWORD`.
 - **Login**: página propia (`/login`), sesión por cookie HttpOnly (Secure si hay HTTPS, 30 días,
   sobrevive reinicios) y enlace para salir. La API acepta también Basic Auth para scripts.
-- **Seguro por defecto**: todo protegido salvo `/healthz` y `/login`, límite de intentos por
+- **Seguro por defecto**: todo protegido salvo `/healthz` y `/login` (y `/admin` solo existe si
+  se enciende), límite de intentos por
   IP, nombres saneados, descargas atrapadas dentro de la carpeta compartida, contenedor `read_only`
   sin capacidades ni socket de Docker, publicado solo en `127.0.0.1`.
 - **Sin dependencias**: Python de la biblioteca estándar y HTML/CSS/JS sin librerías.
@@ -103,7 +108,7 @@ docker compose stop
 - Lo que suben cae en `UPLOAD_PATH`.
 - Al parar el contenedor, el proxy devuelve una página de "servicio desactivado" en vez de un error.
   Con `restart: unless-stopped`, un reinicio del servidor no lo vuelve a encender.
-- Versión y salud: `curl http://127.0.0.1:8095/healthz` responde `ok 1.2.0` sin pedir credenciales.
+- Versión y salud: `curl http://127.0.0.1:8095/healthz` responde `ok 1.3.0` sin pedir credenciales.
   El historial de cambios está en [CHANGELOG.md](CHANGELOG.md).
 
 ### Imagen publicada y actualización automática
@@ -115,7 +120,7 @@ docker pull ghcr.io/samueljimenezcampillo/easy-file-share:latest
 ```
 
 `docker-compose.example.yml` usa `:latest` por defecto; para quedarte en una versión concreta,
-`TAG=1.2.0 docker compose up -d`. La imagen lleva las etiquetas OCI estándar (`version`,
+`TAG=1.3.0 docker compose up -d`. La imagen lleva las etiquetas OCI estándar (`version`,
 `revision`, `created`, `source`…), así que Watchtower, Diun, Portainer o Docker Desktop ven qué
 versión tienes y si hay otra.
 
@@ -134,7 +139,7 @@ Para construirla desde el código en vez de bajarla, añade `build: .` al compos
 | `PUID` / `PGID` | `1000` | Usuario/grupo del host dueño de los ficheros (`id -u` / `id -g`) |
 | `UPLOAD_PATH` | — | Carpeta del host donde caen las subidas (montada en `/destino`) |
 | `SHARE_PATH` | — | Carpeta del host que se ofrece para descargar (montada en `/compartir`, solo lectura) |
-| `TAG` | `latest` | Etiqueta de la imagen de GHCR (`1.2.0` para fijar una versión) |
+| `TAG` | `latest` | Etiqueta de la imagen de GHCR (`1.3.0` para fijar una versión) |
 | `MAX_FILE_GB` | `0` | Tamaño máximo de archivo; `0` = sin límite (`413` si se pasa) |
 | `CHUNK_MAX_MB` | `32` | Tamaño máximo de un trozo (`PATCH`); la web manda trozos de 8 MB |
 | `MIN_FREE_GB` | `100` | Espacio libre que se respeta siempre en el disco de subidas (`507` si no cabe) |
@@ -144,12 +149,43 @@ Para construirla desde el código en vez de bajarla, añade `build: .` al compos
 | `MAX_CONNS_IP` | `16` | Cupo de conexiones simultáneas por IP; espera de cabeceras de 30 s (slowloris) |
 | `TRUST_PROXY` | `0` | `1` si hay proxy delante: se cree `X-Forwarded-For`/`X-Forwarded-Proto` |
 | `WEB_BASIC_AUTH` | `1` | `0` desactiva `Authorization: Basic` (la web con formulario y cookie sigue) |
+| `ADMIN_PANEL_ENABLED` | `0` | `1` enciende el panel de administración web en `/admin`; con `0` la ruta no existe |
+| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | — | Usuario y contraseña del panel `/admin`. Solo obligatorios si `ADMIN_PANEL_ENABLED=1` (si faltan, no arranca); quedan en claro en tu `.env`/compose, trátalos como un secreto y usa una contraseña distinta de la web |
 | `TG_TOKEN` | — | Único bot de Telegram: avisos de subida/descarga y comandos de credenciales. El chat queda registrado cuando recibe `/start` en privado |
 | `PUBLIC_URL` | — | Dirección que se muestra junto a las credenciales en Telegram |
 | `PORT` / `TMP_DIR` / `DATA_DIR` | `8080` / `UPLOAD_PATH/.entrada-tmp` / `/data` | Solo si se ejecuta fuera de Docker; el compose ya los fija |
 
 `TRUST_PROXY=1` solo debe ponerse si el puerto del contenedor no es accesible directamente: si no,
 cualquiera podría falsear su IP con `X-Forwarded-For`.
+
+## Panel de administración web (`/admin`)
+
+Alternativa al bot de Telegram para quien no quiera usarlo. Está **apagado por defecto** y se
+configura en el docker compose (o en `.env`, que el compose pasa al contenedor):
+
+```yaml
+environment:
+  ADMIN_PANEL_ENABLED: "1"
+  ADMIN_USERNAME: "tu-usuario-admin"
+  ADMIN_PASSWORD: "una-contraseña-larga-y-distinta"
+```
+
+- Con `ADMIN_PANEL_ENABLED=0` (o sin ponerlo), `/admin` responde `404` y no hace falta rellenar
+  usuario ni contraseña. Con `1`, ambos son obligatorios: si falta alguno, el contenedor no
+  arranca y el log dice qué falta, sin imprimir ningún valor.
+- El login del panel es independiente del acceso web: sesión propia (cookie `HttpOnly`,
+  `SameSite=Strict`, `Secure` si hay HTTPS, 12 h, solo en memoria: reiniciar cierra el panel),
+  límite de intentos por IP y token CSRF en cada acción.
+- Desde el panel se hace lo mismo que con el bot: ver las credenciales web (`/credenciales`),
+  generar usuario, contraseña o ambos aleatorios (`/cambiar`), ponerlos a mano con las mismas
+  reglas (`/usuario`, `/password`) y decidir qué pasa con las subidas a medias al parar
+  (`/parciales`). Al cambiar credenciales se cierran las sesiones web y las subidas reanudables
+  anteriores se invalidan, igual que desde Telegram.
+- Lo único que no se puede hacer desde el panel es registrar el chat de Telegram con `/start`:
+  eso demuestra qué chat es el tuyo y solo puede hacerse desde Telegram. El panel sí muestra si
+  Telegram está configurado y si el chat ya está registrado.
+- La contraseña del panel queda en claro en tu `.env`/docker compose: protege ese fichero y no
+  reutilices la contraseña del acceso web.
 
 ## Control por Telegram
 
@@ -185,7 +221,10 @@ los avisos; en ese momento lo registra y lo muestra en el log.
 | `DELETE /api/file?name=<nombre>` | Borra una subida terminada (nunca si está en curso) |
 | `GET /api/files` | Lista de archivos compartidos |
 | `GET /api/download?f=<ruta>` | Descarga (200 o 206 por rango; un solo rango, multi se sirve entero) |
-| `GET /healthz` | Salud, sin autenticación (`ok 1.2.0`) |
+| `GET /admin` | Panel de administración (solo si `ADMIN_PANEL_ENABLED=1`; si no, `404`) |
+| `POST /admin/api/login` · `POST /admin/api/logout` | Login y cierre de sesión del panel |
+| `GET /admin/api/state` · `POST /admin/api/action` | Estado y acciones del panel (credenciales y parciales; CSRF) |
+| `GET /healthz` | Salud, sin autenticación (`ok 1.3.0`) |
 | `HEAD` en cualquier ruta | Como `GET` pero sin cuerpo |
 
 El flujo de una subida es: `POST /api/init` con `{name, size, fingerprint}` → respuesta con `id`
@@ -248,7 +287,8 @@ cruce sistemas de ficheros.
 
 ## Solución de problemas
 
-- **No sé la contraseña**: pídela por Telegram con `/credenciales` (o mira `data/creds.json`).
+- **No sé la contraseña**: pídela por Telegram con `/credenciales`, mírala en el panel `/admin`
+  si está encendido (o mira `data/creds.json`).
 - **Quiero cambiar el chat registrado**: con el contenedor parado, borra la clave `tg_chat` de
   `data/config.json` (o el fichero si solo tiene eso), arranca y manda `/start` al bot desde el chat
   nuevo. Solo el primer chat privado que manda `/start` queda registrado.
@@ -271,6 +311,7 @@ cruce sistemas de ficheros.
 Sin dependencias externas: `python3 app.py` con `DEST_DIR`, `DATA_DIR`, `SHARE_DIR` y `PORT`
 apuntando a carpetas de prueba. El código está en `app.py` (servidor y bot) y `static/`
 (HTML/CSS/JS); la página de cortesía para el proxy, en `static/buzon-apagado.html`.
+Pruebas del panel: `python3 -m unittest discover -s tests -v`.
 
 ## Licencia
 
