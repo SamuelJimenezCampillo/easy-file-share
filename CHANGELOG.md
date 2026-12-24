@@ -1,5 +1,23 @@
 # Cambios
 
+## 1.3.0 (2026-12-24)
+
+- **Panel de administración web en `/admin` (opcional)**: lo mismo que hasta ahora solo se podía
+  hacer desde Telegram —ver las credenciales web, generar usuario, contraseña o ambos
+  aleatorios, ponerlos a mano con las mismas reglas y configurar qué pasa con las subidas a
+  medias al parar el contenedor— desde la web, con login propio. Pensado para quien no quiere
+  usar Telegram; el registro del chat con `/start` sigue siendo solo por Telegram.
+- Se configura en el docker compose: `ADMIN_PANEL_ENABLED=1` lo enciende y solo entonces son
+  obligatorios `ADMIN_USERNAME` y `ADMIN_PASSWORD` (si faltan, el contenedor no arranca y el
+  log dice qué falta, sin imprimir valores). Con el panel apagado (por defecto), `/admin`
+  responde `404` y no hacen falta credenciales de administración.
+- Seguridad del panel: sesión separada de la web y solo en memoria (cookie `HttpOnly`,
+  `SameSite=Strict`, `Secure` si hay HTTPS, 12 h; reiniciar lo cierra), comparación en tiempo
+  constante, límite de intentos por IP propio y token CSRF además de `Origin`/`Referer` en
+  cada acción. Al cambiar credenciales desde el panel se cierran las sesiones web y se
+  invalidan las subidas reanudables anteriores, igual que desde Telegram.
+- Pruebas nuevas en `tests/` (`python3 -m unittest discover -s tests -v`), sin dependencias.
+
 ## 1.2.0 (2026-12-23)
 
 - **Imagen publicada en GHCR**: cada tag `vX.Y.Z` construye y publica

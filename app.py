@@ -24,7 +24,7 @@ import urllib.request
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 PORT = int(os.environ.get("PORT", "8080"))
 DEST = os.environ.get("DEST_DIR", "/destino")
 DATA = os.environ.get("DATA_DIR", "/data")
@@ -56,6 +56,16 @@ DL = {}
 TRUST_PROXY = os.environ.get("TRUST_PROXY", "0").strip().lower() in ("1", "true", "yes")
 # ¿se acepta autenticación HTTP Basic (útil para scripts) además de la cookie de sesión?
 WEB_BASIC_AUTH = os.environ.get("WEB_BASIC_AUTH", "1").strip().lower() in ("1", "true", "yes")
+# Panel de administración web (/admin): opcional, pensado para quien no quiere usar Telegram.
+# Apagado por defecto; usuario y contraseña solo son obligatorios si se enciende.
+ADMIN_PANEL_ENABLED = os.environ.get("ADMIN_PANEL_ENABLED", "0").strip().lower() in (
+    "1", "true", "yes", "on",
+)
+ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "").strip()
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
+ADMIN_SESSIONS = {}  # token -> [caducidad, token CSRF]; solo en memoria: reiniciar cierra el panel
+ADMIN_AUTH_FAILS = {}
+ADMIN_SESSION_TTL = 12 * 3600
 SESSION_IO_LOCK = threading.Lock()
 FINAL_LOCK = threading.Lock()
 LOG_LOCK = threading.Lock()
@@ -325,7 +335,7 @@ def append_jsonl(path, rec, lock):
 def scr(msg):
     """Quita tokens de cualquier texto antes de escribirlo en logs."""
     msg = str(msg)
-    for tok in (TG_TOKEN,):
+    for tok in (TG_TOKEN, ADMIN_PASSWORD):
         if tok:
             msg = msg.replace(tok, "***")
     return msg
@@ -589,7 +599,10 @@ def save_creds():
 
 def log_creds(label):
     log(f"{label}: usuario={CREDS['user']} contraseña=(oculta)")
-    log("  (para cambiarlas: bot de Telegram, comandos /credenciales y /cambiar)")
+    if ADMIN_PANEL_ENABLED:
+        log("  (para cambiarlas: panel web /admin o bot de Telegram, /credenciales y /cambiar)")
+    else:
+        log("  (para cambiarlas: bot de Telegram, comandos /credenciales y /cambiar)")
 
 
 def load_or_create_creds():
@@ -765,9 +778,9 @@ def bot_error(chat, title, detail):
     tg_send(chat, f"❌ <b>{html.escape(title)}</b>\n{html.escape(detail)}", parse_mode="HTML")
 
 
-def user_error(arg):
+def user_error(arg, usage="Uso: /usuario <nombre>"):
     if not arg:
-        return "Falta el nombre de usuario. Uso: /usuario <nombre>"
+        return "Falta el nombre de usuario." + (f" {usage}" if usage else "")
     if any(c.isspace() for c in arg):
         return "El nombre de usuario no puede tener espacios."
     if len(arg) < 3:
@@ -782,9 +795,9 @@ def user_error(arg):
     return None
 
 
-def pass_error(arg):
+def pass_error(arg, usage="Uso: /password <contraseña>"):
     if not arg:
-        return "Falta la contraseña. Uso: /password <contraseña>"
+        return "Falta la contraseña." + (f" {usage}" if usage else "")
     if any(c.isspace() for c in arg):
         return "La contraseña no puede tener espacios."
     if len(arg) < 8:
@@ -1243,7 +1256,7 @@ class Handler(BaseHTTPRequestHandler):
         self.sec_headers()
         self.end_headers()
 
-    def cookie_token(self):
+    def cookie_token(self, name="efs_session"):
         raw = self.headers.get("Cookie", "")
         if not raw:
             return None
@@ -1252,7 +1265,7 @@ class Handler(BaseHTTPRequestHandler):
             jar.load(raw)
         except Exception:  # noqa: BLE001
             return None
-        m = jar.get("efs_session")
+        m = jar.get(name)
         return m.value if m else None
 
     def cookie_session(self):
@@ -1268,27 +1281,36 @@ class Handler(BaseHTTPRequestHandler):
             SESSIONS[token] = [now + SESSION_TTL, ent[1]]
             return token
 
-    def cred_check(self, u, p):
+    def cred_check(self, u, p, expected_user=None, expected_password=None, fails_by_ip=None):
+        """Compara en tiempo constante con límite de 10 fallos por IP en 5 minutos.
+        Sin argumentos comprueba las credenciales web; el panel admin pasa las suyas
+        y su propio registro de fallos, para que un ataque a uno no bloquee el otro."""
+        if expected_user is None:
+            expected_user = CREDS["user"]
+        if expected_password is None:
+            expected_password = CREDS["password"]
+        if fails_by_ip is None:
+            fails_by_ip = AUTH_FAILS
         ip = self.client_ip()
         now = time.time()
         with LOCK:
-            if len(AUTH_FAILS) > 200:
+            if len(fails_by_ip) > 200:
                 # purga de verdad: IPs cuyos intentos ya han salido de la ventana
-                for k in [k for k, v in AUTH_FAILS.items() if not any(now - t < 300 for t in v)]:
-                    AUTH_FAILS.pop(k, None)
-            fails = [t for t in AUTH_FAILS.get(ip, []) if now - t < 300]
+                for k in [k for k, v in fails_by_ip.items() if not any(now - t < 300 for t in v)]:
+                    fails_by_ip.pop(k, None)
+            fails = [t for t in fails_by_ip.get(ip, []) if now - t < 300]
             if fails:
-                AUTH_FAILS[ip] = fails
+                fails_by_ip[ip] = fails
             else:
-                AUTH_FAILS.pop(ip, None)
+                fails_by_ip.pop(ip, None)
             if len(fails) >= 10:
                 return False, True
-            ok_u = hmac.compare_digest(u.encode("utf-8"), CREDS["user"].encode("utf-8"))
-            ok_p = hmac.compare_digest(p.encode("utf-8"), CREDS["password"].encode("utf-8"))
+            ok_u = hmac.compare_digest(u.encode("utf-8"), expected_user.encode("utf-8"))
+            ok_p = hmac.compare_digest(p.encode("utf-8"), expected_password.encode("utf-8"))
             ok = ok_u and ok_p
             if not ok:
                 fails.append(now)  # cuenta en la misma sección crítica
-                AUTH_FAILS[ip] = fails
+                fails_by_ip[ip] = fails
         return ok, False
 
     def authed(self):
@@ -1378,6 +1400,142 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         log(f"login ok ip={self.client_ip()}")
 
+    # ---------- panel de administración (/admin) ----------
+    def admin_session(self):
+        """Token de sesión admin válido o None. Sesión separada de la web y solo en
+        memoria: reiniciar el contenedor cierra el panel."""
+        token = self.cookie_token("efs_admin")
+        if not token:
+            return None
+        now = time.time()
+        with LOCK:
+            ent = ADMIN_SESSIONS.get(token)
+            if not ent or ent[0] < now:
+                ADMIN_SESSIONS.pop(token, None)
+                return None
+            return token
+
+    def admin_state(self, token=None):
+        token = token or self.admin_session()
+        cfg, cfg_ok = _cfg_load()
+        return {
+            "ok": True,
+            "csrf_token": ADMIN_SESSIONS[token][1],
+            "web_user": CREDS["user"],
+            "web_password": CREDS["password"],
+            "public_url": PUBLIC_URL,
+            "wipe_partials_on_stop": wipe_setting(),
+            "partial_ttl_h": PARTIAL_TTL_H,
+            "config_ok": cfg_ok,
+            "telegram_configured": bool(TG_TOKEN),
+            "telegram_chat_registered": bool(cfg.get("tg_chat")) if cfg_ok else False,
+        }
+
+    def admin_cookie_header(self, value, max_age):
+        secure = "; Secure" if self.is_https() else ""
+        return (
+            f"efs_admin={value}; Path=/admin; Max-Age={max_age}; "
+            f"HttpOnly{secure}; SameSite=Strict"
+        )
+
+    def handle_admin_login(self):
+        data = self.body_json()
+        if not isinstance(data, dict):
+            self.send_json(400, {"ok": False, "error": "petición inválida"})
+            return
+        u = data.get("user") if isinstance(data.get("user"), str) else ""
+        pw = data.get("pass") if isinstance(data.get("pass"), str) else ""
+        ok, limited = self.cred_check(u, pw, ADMIN_USERNAME, ADMIN_PASSWORD, ADMIN_AUTH_FAILS)
+        if limited:
+            self.send_json(429, {"ok": False, "error": "demasiados intentos; espera unos minutos"})
+            return
+        if not ok:
+            log(f"login admin fallido ip={self.client_ip()}")
+            self.send_json(401, {"ok": False, "error": "usuario o contraseña de administración incorrectos"})
+            return
+        token = secrets.token_urlsafe(32)
+        with LOCK:
+            ADMIN_SESSIONS[token] = [time.time() + ADMIN_SESSION_TTL, secrets.token_urlsafe(32)]
+        body = json.dumps(self.admin_state(token)).encode()
+        self._close_if_body_pending()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Set-Cookie", self.admin_cookie_header(token, ADMIN_SESSION_TTL))
+        self.sec_headers()
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+        log(f"login admin ok ip={self.client_ip()}")
+
+    def require_admin(self, mutation=False):
+        """True si hay sesión admin (y, en mutaciones, origen y token CSRF válidos)."""
+        if not self.admin_session():
+            self.send_json(401, {"ok": False, "error": "sesión de administración no iniciada"})
+            return False
+        if mutation:
+            if not self.same_origin(require_header=True):
+                self.close_connection = True
+                self.send_json(403, {"ok": False, "error": "origen no permitido"})
+                return False
+            token = self.cookie_token("efs_admin")
+            sent = self.headers.get("X-CSRF-Token", "")
+            with LOCK:
+                expected = ADMIN_SESSIONS.get(token, [0, ""])[1]
+            if not sent or not hmac.compare_digest(sent, expected):
+                self.send_json(403, {"ok": False, "error": "token CSRF no válido; recarga el panel"})
+                return False
+        return True
+
+    def handle_admin_action(self):
+        if not self.require_admin(mutation=True):
+            return
+        data = self.body_json()
+        if not isinstance(data, dict):
+            self.send_json(400, {"ok": False, "error": "petición inválida"})
+            return
+        action = data.get("action")
+        value = data.get("value") if isinstance(data.get("value"), str) else ""
+        # Misma lógica que los comandos de Telegram: validación, persistencia y,
+        # al cambiar credenciales, cierre de sesiones web e invalidación de reanudables.
+        if action == "set_user":
+            err = user_error(value.strip(), usage="")
+            if err:
+                self.send_json(400, {"ok": False, "error": err})
+                return
+            change_creds(user=value.strip())
+            log("panel admin: nombre de usuario web cambiado")
+        elif action == "set_password":
+            err = pass_error(value, usage="")
+            if err:
+                self.send_json(400, {"ok": False, "error": err})
+                return
+            change_creds(password=value)
+            log("panel admin: contraseña web cambiada")
+        elif action == "random_user":
+            change_creds(user=gen_user())
+            log("panel admin: nombre de usuario web generado aleatoriamente")
+        elif action == "random_password":
+            change_creds(password=gen_pass())
+            log("panel admin: contraseña web generada aleatoriamente")
+        elif action == "random_both":
+            change_creds(user=gen_user(), password=gen_pass())
+            log("panel admin: usuario y contraseña web generados aleatoriamente")
+        elif action == "set_partials":
+            wipe = data.get("wipe")
+            if not isinstance(wipe, bool):
+                self.send_json(400, {"ok": False, "error": "falta si borrar o conservar las subidas a medias"})
+                return
+            if not _cfg_write("wipe_partials_on_stop", wipe):
+                self.send_json(500, {"ok": False, "error": "no se pudo guardar: data/config.json no se puede leer o está corrupto"})
+                return
+            log(f"panel admin: al parar {'se borran' if wipe else 'se conservan'} las subidas a medias")
+        else:
+            self.send_json(400, {"ok": False, "error": "acción no conocida"})
+            return
+        self.send_json(200, self.admin_state())
+
     def body_json(self):
         try:
             n = int(self.headers.get("Content-Length", "0"))
@@ -1409,6 +1567,19 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         if path == "/healthz":
             self.send_text(200, "ok " + VERSION)
+            return
+        if path == "/admin" or path.startswith("/admin/"):
+            if not ADMIN_PANEL_ENABLED:
+                self.send_json(404, {"ok": False, "error": "no existe"})
+                return
+            if path == "/admin":
+                self.send_page("admin.html")
+                return
+            if path == "/admin/api/state":
+                if self.require_admin():
+                    self.send_json(200, self.admin_state())
+                return
+            self.send_json(404, {"ok": False, "error": "no existe"})
             return
         if path == "/login":
             if self.cookie_session():
@@ -1636,6 +1807,36 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if path == "/login":
             self.handle_form_login()
+            return
+        if path == "/admin" or path.startswith("/admin/"):
+            if not ADMIN_PANEL_ENABLED:
+                self.send_json(404, {"ok": False, "error": "no existe"})
+                return
+            if path == "/admin/api/login":
+                self.handle_admin_login()
+                return
+            if path == "/admin/api/logout":
+                if not self.require_admin(mutation=True):
+                    return
+                self.body_json()
+                with LOCK:
+                    ADMIN_SESSIONS.pop(self.cookie_token("efs_admin"), None)
+                body = json.dumps({"ok": True}).encode()
+                self._close_if_body_pending()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Set-Cookie", self.admin_cookie_header("", 0))
+                self.sec_headers()
+                self.end_headers()
+                self.wfile.write(body)
+                log(f"logout admin ip={self.client_ip()}")
+                return
+            if path == "/admin/api/action":
+                self.handle_admin_action()
+                return
+            self.send_json(404, {"ok": False, "error": "no existe"})
             return
         if not self.require_auth():
             return
@@ -1986,6 +2187,15 @@ class Handler(BaseHTTPRequestHandler):
             )
 
 def main():
+    if ADMIN_PANEL_ENABLED and (not ADMIN_USERNAME or not ADMIN_PASSWORD.strip()):
+        # Panel encendido sin credenciales: mejor no arrancar que exponer /admin
+        # con un acceso inventado o vacío. No se imprime ningún valor.
+        log(
+            "ERROR: ADMIN_PANEL_ENABLED=1 pero faltan ADMIN_USERNAME y/o "
+            "ADMIN_PASSWORD en el docker compose; no se arranca. "
+            "Rellénalos o pon ADMIN_PANEL_ENABLED=0."
+        )
+        sys.exit(2)
     for d in (DATA, TMP, META, DEST):
         os.makedirs(d, exist_ok=True)
     load_or_create_creds()
@@ -2000,6 +2210,8 @@ def main():
         f"escuchando en :{PORT} subidas={DEST} compartir={SHARE} "
         f"libre={human(free_bytes())} min_free={human(MIN_FREE)}"
     )
+    if ADMIN_PANEL_ENABLED:
+        log("panel de administración web activo en /admin (login propio)")
     if TG_TOKEN:
         # Migración desde 1.0: si venía TG_CHAT en el entorno y no hay chat guardado, se conserva.
         legacy_chat = os.environ.get("TG_CHAT", "").strip().split(",")[0].strip()

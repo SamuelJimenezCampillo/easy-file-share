@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Administración · Easy file share</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: radial-gradient(1200px 700px at 50% -10%, #1d2a44 0%, #0d1220 60%);
+    color: #eef2fb; padding: 28px 16px 48px;
+  }
+  main { width: 100%; max-width: 760px; margin: 0 auto; }
+  .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+  .brand svg { color: #9db9ff; flex: none; }
+  h1 { font-size: 26px; margin: 0; }
+  p.sub { margin: 0 0 22px; color: #c3cfe6; font-size: 14px; line-height: 1.5; }
+  section, form.login {
+    background: #141d33; border: 1px solid #3a4c73; border-radius: 16px;
+    padding: 22px 20px; margin-bottom: 16px;
+  }
+  form.login { max-width: 520px; margin-left: auto; margin-right: auto; }
+  h2 { font-size: 18px; margin: 0 0 6px; }
+  p.help { color: #c3cfe6; font-size: 14px; line-height: 1.55; margin: 0 0 16px; }
+  label { display: block; font-size: 14px; font-weight: 600; color: #eef2fb; margin: 0 0 6px; }
+  input {
+    width: 100%; font: inherit; font-size: 16px; color: #ffffff; background: #0a0f1e;
+    border: 2px solid #54688f; border-radius: 10px; padding: 11px 12px; margin-bottom: 14px;
+  }
+  input:focus, button:focus-visible, a:focus-visible {
+    outline: 3px solid #ffd166; outline-offset: 2px;
+  }
+  button {
+    font: inherit; font-size: 15px; font-weight: 700; color: #0a0f1e; background: #7fa6ff;
+    border: 2px solid #b9ccff; border-radius: 10px; padding: 12px 16px; cursor: pointer;
+  }
+  button:hover { background: #a8c1ff; }
+  button.secondary { color: #ffffff; background: #26365c; border-color: #7fa6ff; }
+  button.secondary:hover { background: #32497a; }
+  button.danger { color: #ffffff; background: #8c2b3e; border-color: #ff9db0; }
+  button.danger:hover { background: #a8384f; }
+  button[disabled] { opacity: .55; cursor: wait; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; }
+  .row > button { flex: 1 1 200px; }
+  .cred {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+    background: #0a0f1e; border: 2px solid #54688f; border-radius: 10px;
+    padding: 12px; margin-bottom: 12px;
+  }
+  .cred .what { font-size: 13px; font-weight: 700; color: #c3cfe6; width: 100%; }
+  .cred code {
+    flex: 1 1 220px; font-size: 17px; word-break: break-all; color: #ffffff;
+  }
+  .cred button { padding: 9px 14px; }
+  .msg {
+    display: none; border-radius: 10px; padding: 12px 14px; font-size: 14px;
+    line-height: 1.5; margin-bottom: 16px; border: 2px solid;
+  }
+  .msg.ok { background: #123524; border-color: #3fae72; color: #c9f5da; }
+  .msg.err { background: #3d1620; border-color: #e05d78; color: #ffd3dc; }
+  .state { font-size: 16px; margin: 0 0 16px; }
+  .state strong { color: #ffd166; }
+  .topbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 18px; }
+  .topbar .spacer { flex: 1; }
+  a.back { color: #b9ccff; font-weight: 700; }
+  [hidden] { display: none !important; }
+  @media (max-width: 560px) {
+    body { padding: 20px 12px 40px; }
+    section, form.login { padding: 18px 14px; }
+    .row > button { flex-basis: 100%; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <div class="brand">
+    <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></svg>
+    <h1>Administración</h1>
+  </div>
+  <p class="sub">Easy file share · lo mismo que los comandos del bot de Telegram, desde la web.</p>
+
+  <div class="msg" id="msg" role="status" aria-live="polite"></div>
+
+  <form class="login" id="login-form" autocomplete="off">
+    <h2>Entrar al panel</h2>
+    <p class="help">Usa el usuario y la contraseña de administración definidos en el docker compose
+      (<code>ADMIN_USERNAME</code> y <code>ADMIN_PASSWORD</code>). No son las credenciales de acceso web.</p>
+    <label for="admin-user">Usuario de administración</label>
+    <input id="admin-user" name="user" type="text" autocapitalize="none" autocomplete="username" required autofocus>
+    <label for="admin-pass">Contraseña de administración</label>
+    <input id="admin-pass" name="pass" type="password" autocomplete="current-password" required>
+    <button type="submit" style="width:100%">Entrar al panel</button>
+  </form>
+
+  <div id="panel" hidden>
+    <div class="topbar">
+      <a class="back" href="/">← Ir a Easy file share</a>
+      <span class="spacer"></span>
+      <button type="button" class="secondary" id="logout">Cerrar sesión del panel</button>
+    </div>
+
+    <section aria-labelledby="h-creds">
+      <h2 id="h-creds">Credenciales de acceso web</h2>
+      <p class="help">Equivale a <code>/credenciales</code> en Telegram. Al cambiarlas se cierran las
+        sesiones web abiertas y las subidas a medias anteriores dejan de poder reanudarse.</p>
+      <div class="cred">
+        <span class="what">Nombre de usuario</span>
+        <code id="web-user">—</code>
+        <button type="button" class="secondary" data-copy="web-user">Copiar</button>
+      </div>
+      <div class="cred">
+        <span class="what">Contraseña</span>
+        <code id="web-pass">••••••••</code>
+        <button type="button" class="secondary" id="toggle-pass">Mostrar</button>
+        <button type="button" class="secondary" data-copy="web-pass-real">Copiar</button>
+      </div>
+      <p class="help" id="public-url" hidden></p>
+    </section>
+
+    <section aria-labelledby="h-random">
+      <h2 id="h-random">Generar credenciales aleatorias</h2>
+      <p class="help">Equivale al menú <code>/cambiar</code> de Telegram.</p>
+      <div class="row">
+        <button type="button" data-action="random_user">🎲 Nuevo nombre de usuario</button>
+        <button type="button" data-action="random_password">🎲 Nueva contraseña</button>
+        <button type="button" data-action="random_both">🎲 Usuario y contraseña nuevos</button>
+      </div>
+    </section>
+
+    <section aria-labelledby="h-manual">
+      <h2 id="h-manual">Poner credenciales a mano</h2>
+      <p class="help">Equivale a <code>/usuario</code> y <code>/password</code> de Telegram, con las mismas reglas.</p>
+      <form id="set-user-form" autocomplete="off">
+        <label for="new-user">Nuevo nombre de usuario (3-32: letras, números y . _ -)</label>
+        <input id="new-user" type="text" autocapitalize="none" required>
+        <button type="submit">Cambiar nombre de usuario</button>
+      </form>
+      <hr style="border:0;border-top:2px solid #3a4c73;margin:22px 0">
+      <form id="set-pass-form" autocomplete="off">
+        <label for="new-pass">Nueva contraseña (8-64, sin espacios)</label>
+        <input id="new-pass" type="password" autocomplete="new-password" required>
+        <button type="submit">Cambiar contraseña</button>
+      </form>
+    </section>
+
+    <section aria-labelledby="h-partials">
+      <h2 id="h-partials">Subidas a medias al parar el contenedor</h2>
+      <p class="help">Equivale a <code>/parciales</code> de Telegram. Se guarda en
+        <code>data/config.json</code> y sobrevive a reinicios.</p>
+      <p class="state" id="partials-state">—</p>
+      <div class="row">
+        <button type="button" class="danger" data-partials="1">🗑 Borrar al parar</button>
+        <button type="button" class="secondary" data-partials="0">💾 Conservar al parar</button>
+      </div>
+    </section>
+
+    <section aria-labelledby="h-tg">
+      <h2 id="h-tg">Telegram</h2>
+      <p class="help" id="tg-state">—</p>
+      <p class="help">El registro del chat con <code>/start</code> solo puede hacerse desde Telegram:
+        es lo que demuestra qué chat es el tuyo. Todo lo demás se puede hacer desde este panel.</p>
+    </section>
+  </div>
+</main>
+<script>
+(function () {
+  'use strict';
+  let state = null;
+  let passShown = false;
+  const $ = (id) => document.getElementById(id);
+  const msg = $('msg');
+
+  function show(text, ok) {
+    msg.textContent = text;
+    msg.className = 'msg ' + (ok ? 'ok' : 'err');
+    msg.style.display = 'block';
+    msg.scrollIntoView({ block: 'nearest' });
+  }
+  function hideMsg() { msg.style.display = 'none'; }
+
+  async function api(path, options) {
+    const res = await fetch(path, Object.assign({
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin'
+    }, options || {}));
+    let data = null;
+    try { data = await res.json(); } catch (e) { /* respuesta sin JSON */ }
+    if (!res.ok) {
+      throw new Error((data && data.error) || ('Error ' + res.status));
+    }
+    return data;
+  }
+
+  function render() {
+    $('login-form').hidden = true;
+    $('panel').hidden = false;
+    $('web-user').textContent = state.web_user;
+    $('web-pass').textContent = passShown ? state.web_password : '••••••••';
+    $('toggle-pass').textContent = passShown ? 'Ocultar' : 'Mostrar';
+    const url = $('public-url');
+    if (state.public_url) {
+      url.hidden = false;
+      url.textContent = 'Dirección pública: ' + state.public_url;
+    } else {
+      url.hidden = true;
+    }
+    $('partials-state').innerHTML = state.wipe_partials_on_stop
+      ? 'Ahora: al parar el contenedor se <strong>borran</strong> las subidas a medias.'
+      : 'Ahora: al parar el contenedor se <strong>conservan</strong> las subidas a medias.';
+    let tg;
+    if (!state.telegram_configured) {
+      tg = 'Telegram no está configurado (sin TG_TOKEN): este panel es la vía de administración.';
+    } else if (state.telegram_chat_registered) {
+      tg = 'Telegram está configurado y el chat de avisos ya está registrado.';
+    } else {
+      tg = 'Telegram está configurado, pero aún no hay chat registrado: manda /start al bot en privado.';
+    }
+    if (!state.config_ok) {
+      tg += ' Ojo: data/config.json no se puede leer o está corrupto; el ajuste de parciales no se podrá guardar hasta arreglarlo.';
+    }
+    $('tg-state').textContent = tg;
+  }
+
+  function toLogin() {
+    state = null;
+    $('panel').hidden = true;
+    $('login-form').hidden = false;
+  }
+
+  async function action(payload, doneText) {
+    hideMsg();
+    try {
+      state = await api('/admin/api/action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': state.csrf_token },
+        body: JSON.stringify(payload)
+      });
+      render();
+      show(doneText, true);
+    } catch (e) {
+      show(e.message, false);
+    }
+  }
+
+  $('login-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    hideMsg();
+    const btn = ev.target.querySelector('button');
+    btn.disabled = true;
+    try {
+      state = await api('/admin/api/login', {
+        method: 'POST',
+        body: JSON.stringify({ user: $('admin-user').value, pass: $('admin-pass').value })
+      });
+      $('admin-pass').value = '';
+      render();
+      show('Sesión de administración iniciada.', true);
+    } catch (e) {
+      show(e.message, false);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('logout').addEventListener('click', async () => {
+    try {
+      await api('/admin/api/logout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': state.csrf_token },
+        body: '{}'
+      });
+    } catch (e) { /* si la sesión ya caducó, volvemos al login igualmente */ }
+    toLogin();
+    show('Sesión del panel cerrada.', true);
+  });
+
+  $('toggle-pass').addEventListener('click', () => {
+    passShown = !passShown;
+    render();
+  });
+
+  document.querySelectorAll('[data-copy]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const text = btn.dataset.copy === 'web-pass-real' ? state.web_password : state.web_user;
+      try {
+        await navigator.clipboard.writeText(text);
+        show('Copiado al portapapeles.', true);
+      } catch (e) {
+        show('No se pudo copiar automáticamente; selecciónalo a mano.', false);
+      }
+    });
+  });
+
+  const randomDone = {
+    random_user: 'Nombre de usuario nuevo generado. Las sesiones web se han cerrado.',
+    random_password: 'Contraseña nueva generada. Las sesiones web se han cerrado.',
+    random_both: 'Usuario y contraseña nuevos generados. Las sesiones web se han cerrado.'
+  };
+  document.querySelectorAll('[data-action]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!confirm('¿Seguro? Se cerrarán las sesiones web abiertas y las subidas a medias anteriores dejarán de reanudarse.')) return;
+      action({ action: btn.dataset.action }, randomDone[btn.dataset.action]);
+    });
+  });
+
+  document.querySelectorAll('[data-partials]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const wipe = btn.dataset.partials === '1';
+      action({ action: 'set_partials', wipe: wipe },
+        wipe ? 'Guardado: al parar se borrarán las subidas a medias.'
+             : 'Guardado: al parar se conservarán las subidas a medias.');
+    });
+  });
+
+  $('set-user-form').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    action({ action: 'set_user', value: $('new-user').value },
+      'Nombre de usuario cambiado. Las sesiones web se han cerrado.');
+    $('new-user').value = '';
+  });
+
+  $('set-pass-form').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    action({ action: 'set_password', value: $('new-pass').value },
+      'Contraseña cambiada. Las sesiones web se han cerrado.');
+    $('new-pass').value = '';
+  });
+
+  // Si ya hay sesión admin (cookie), entra directo al panel.
+  api('/admin/api/state').then((data) => { state = data; render(); }).catch(() => toLogin());
+})();
+</script>
+</body>
+</html>
