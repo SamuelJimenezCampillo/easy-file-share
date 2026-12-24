@@ -108,7 +108,7 @@ docker compose stop
 - Lo que suben cae en `UPLOAD_PATH`.
 - Al parar el contenedor, el proxy devuelve una página de "servicio desactivado" en vez de un error.
   Con `restart: unless-stopped`, un reinicio del servidor no lo vuelve a encender.
-- Versión y salud: `curl http://127.0.0.1:8095/healthz` responde `ok 1.3.0` sin pedir credenciales.
+- Versión y salud: `curl http://127.0.0.1:8095/healthz` responde `ok 1.3.1` sin pedir credenciales.
   El historial de cambios está en [CHANGELOG.md](CHANGELOG.md).
 
 ### Imagen publicada y actualización automática
@@ -120,7 +120,7 @@ docker pull ghcr.io/samueljimenezcampillo/easy-file-share:latest
 ```
 
 `docker-compose.example.yml` usa `:latest` por defecto; para quedarte en una versión concreta,
-`TAG=1.3.0 docker compose up -d`. La imagen lleva las etiquetas OCI estándar (`version`,
+`TAG=1.3.1 docker compose up -d`. La imagen lleva las etiquetas OCI estándar (`version`,
 `revision`, `created`, `source`…), así que Watchtower, Diun, Portainer o Docker Desktop ven qué
 versión tienes y si hay otra.
 
@@ -139,7 +139,7 @@ Para construirla desde el código en vez de bajarla, añade `build: .` al compos
 | `PUID` / `PGID` | `1000` | Usuario/grupo del host dueño de los ficheros (`id -u` / `id -g`) |
 | `UPLOAD_PATH` | — | Carpeta del host donde caen las subidas (montada en `/destino`) |
 | `SHARE_PATH` | — | Carpeta del host que se ofrece para descargar (montada en `/compartir`, solo lectura) |
-| `TAG` | `latest` | Etiqueta de la imagen de GHCR (`1.3.0` para fijar una versión) |
+| `TAG` | `latest` | Etiqueta de la imagen de GHCR (`1.3.1` para fijar una versión) |
 | `MAX_FILE_GB` | `0` | Tamaño máximo de archivo; `0` = sin límite (`413` si se pasa) |
 | `CHUNK_MAX_MB` | `32` | Tamaño máximo de un trozo (`PATCH`); la web manda trozos de 8 MB |
 | `MIN_FREE_GB` | `100` | Espacio libre que se respeta siempre en el disco de subidas (`507` si no cabe) |
@@ -224,7 +224,7 @@ los avisos; en ese momento lo registra y lo muestra en el log.
 | `GET /admin` | Panel de administración (solo si `ADMIN_PANEL_ENABLED=1`; si no, `404`) |
 | `POST /admin/api/login` · `POST /admin/api/logout` | Login y cierre de sesión del panel |
 | `GET /admin/api/state` · `POST /admin/api/action` | Estado y acciones del panel (credenciales y parciales; CSRF) |
-| `GET /healthz` | Salud, sin autenticación (`ok 1.3.0`) |
+| `GET /healthz` | Salud, sin autenticación (`ok 1.3.1`) |
 | `HEAD` en cualquier ruta | Como `GET` pero sin cuerpo |
 
 El flujo de una subida es: `POST /api/init` con `{name, size, fingerprint}` → respuesta con `id`
