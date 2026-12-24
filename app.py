@@ -1416,11 +1416,18 @@ class Handler(BaseHTTPRequestHandler):
             return token
 
     def admin_state(self, token=None):
+        """Estado del panel. None si la sesión ya no es válida (logout o caducidad
+        entre la comprobación y la lectura): el llamador responde 401, nunca 500."""
         token = token or self.admin_session()
+        with LOCK:
+            ent = ADMIN_SESSIONS.get(token) if token else None
+            csrf = ent[1] if ent else None
+        if not csrf:
+            return None
         cfg, cfg_ok = _cfg_load()
         return {
             "ok": True,
-            "csrf_token": ADMIN_SESSIONS[token][1],
+            "csrf_token": csrf,
             "web_user": CREDS["user"],
             "web_password": CREDS["password"],
             "public_url": PUBLIC_URL,
@@ -1454,8 +1461,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(401, {"ok": False, "error": "usuario o contraseña incorrectos"})
             return
         token = secrets.token_urlsafe(32)
+        now = time.time()
         with LOCK:
-            ADMIN_SESSIONS[token] = [time.time() + ADMIN_SESSION_TTL, secrets.token_urlsafe(32)]
+            for k in [k for k, v in ADMIN_SESSIONS.items() if v[0] < now]:
+                ADMIN_SESSIONS.pop(k, None)
+            ADMIN_SESSIONS[token] = [now + ADMIN_SESSION_TTL, secrets.token_urlsafe(32)]
         body = json.dumps(self.admin_state(token)).encode()
         self._close_if_body_pending()
         self.send_response(200)
@@ -1483,7 +1493,10 @@ class Handler(BaseHTTPRequestHandler):
             sent = self.headers.get("X-CSRF-Token", "")
             with LOCK:
                 expected = ADMIN_SESSIONS.get(token, [0, ""])[1]
-            if not sent or not hmac.compare_digest(sent, expected):
+            # en bytes: compare_digest con str lanza TypeError si hay no ASCII
+            if not sent or not hmac.compare_digest(
+                sent.encode("utf-8", "replace"), expected.encode("utf-8")
+            ):
                 self.send_json(403, {"ok": False, "error": "token CSRF no válido; recarga el panel"})
                 return False
         return True
@@ -1534,7 +1547,11 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_json(400, {"ok": False, "error": "acción no conocida"})
             return
-        self.send_json(200, self.admin_state())
+        state = self.admin_state()
+        if state is None:
+            self.send_json(401, {"ok": False, "error": "sin sesión"})
+            return
+        self.send_json(200, state)
 
     def body_json(self):
         try:
@@ -1577,7 +1594,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/admin/api/state":
                 if self.require_admin():
-                    self.send_json(200, self.admin_state())
+                    state = self.admin_state()
+                    if state is None:
+                        self.send_json(401, {"ok": False, "error": "sin sesión"})
+                    else:
+                        self.send_json(200, state)
                 return
             self.send_json(404, {"ok": False, "error": "no existe"})
             return

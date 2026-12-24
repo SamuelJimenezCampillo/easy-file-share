@@ -17,6 +17,9 @@
   cada acción. Al cambiar credenciales desde el panel se cierran las sesiones web y se
   invalidan las subidas reanudables anteriores, igual que desde Telegram.
 - Pruebas nuevas en `tests/` (`python3 -m unittest discover -s tests -v`), sin dependencias.
+- Corregidos dos `500` del panel: uno si la sesión caduca o se cierra entre la comprobación y la
+  lectura del estado (ahora `401`), y otro con `X-CSRF-Token` no ASCII (ahora `403`). Las sesiones
+  admin caducadas se podan al iniciar una sesión nueva.
 
 ## 1.2.0 (2026-12-23)
 
