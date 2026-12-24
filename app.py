@@ -543,7 +543,7 @@ def _ignored(name):
     """Ficheros/carpetas de metadatos que no son compartibles: ocultos del sistema
     (empiezan por punto), los stream indexados de Synology (`@eaDir`, `@...`) y
     la papelera `#recycle`."""
-    return name.startswith((".", "@")) or name == "#recycle"
+    return name.startswith((".", "@")) or name.lower() == "#recycle"
 
 
 def list_shared():
